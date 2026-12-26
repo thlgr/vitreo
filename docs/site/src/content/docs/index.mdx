@@ -1,0 +1,57 @@
+---
+title: "Introduction to vitreo"
+description: "vitreo is a retained-tree desktop UI library for Rust built around fine-grained signals and run-once execution. Describe your interface once, and vitreo updates only the elements whose state changes."
+---
+
+import Demo from '../../components/Demo.astro';
+
+
+<p class="vitreo-lead">vitreo is a retained-tree desktop UI library for Rust built around fine-grained signals and run-once execution. Describe your interface once, and vitreo updates only the elements whose state changes.</p>
+
+<Demo name="hero" code={"let count = signal(0);\ncolumn([\n    text(move || count.get().to_string()),\n    button(\"Add one\", move || count.set(count.get() + 1)),\n])"} />
+
+Click the button to increment `count`. Only the highlighted closure re-runs, and only the highlighted region is repainted. The cost of an update depends on what changed, whether the window contains two elements or two thousand.
+
+## Features
+
+vitreo provides the core primitives needed to build responsive desktop applications without macros, virtual DOM diffing, or heavyweight framework boilerplate:
+
+- **Fine-grained signals**: Reactive state containers with automatic dependency tracking. Reading a signal inside a closure subscribes that closure with no manual wiring.
+- **Run-once tree construction**: Your `app()` function executes once to construct the retained element tree. Subsequent updates re-run only the affected reactive closures.
+- **Damage-tracked rendering**: Layout and repaint work are scoped to the dirty regions of the tree rather than redrawing the entire window.
+- **CSS-inspired styling**: Chainable layout and visual methods such as `.padding(16)`, `.gap(8)`, `.radius(6)`, and `.justify_between()` follow familiar CSS flexbox conventions.
+- **Desktop controls and utilities**: Built-in text fields, sliders, checkboxes, switches, tabs, [virtualized lists](./lists/), [menus and dialogs](./popups/), [animations](./animation/), [images, SVGs, and custom drawing](./pictures/), [multi-window support](./windows/), drag-and-drop, clipboard access, and [screen reader support](./accessibility/) on Windows.
+- **Modular plugin architecture**: Implement [custom elements](./own-elements/) or replace the rendering, text, and image-decoding backends through [custom plugins](./own-plugins/).
+
+## Design principles
+
+Three core principles shape how vitreo works:
+
+### Update only what changed
+
+Traditional immediate-mode and virtual-DOM frameworks re-execute component functions on every state change and diff the result. vitreo instead retains the element tree and attaches reactive closures directly to individual properties or text nodes. When a signal changes, only its subscribers execute, and only the affected screen regions are repainted.
+
+### Plain Rust, zero macros
+
+Every UI element is a standard Rust function returning an `Element`, styled with chainable builder methods. Signals are `Copy` handles, so closures can capture and share state without `.clone()` boilerplate, proc-macros, or context parameters.
+
+### Minimal core, native backends
+
+The core crate (`vitreo-core`) depends only on the Rust standard library. Platform capabilities—Direct3D 11 rendering, DirectWrite text shaping, and WIC image decoding on Windows—are provided as separate plugin crates behind clean trait boundaries.
+
+## Platform support and prerequisites
+
+Before getting started, note the current platform support and assumptions:
+
+- **Windows**: Full default support via Direct3D 11, DirectWrite, and WIC.
+- **Linux**: Core windowing (X11), FreeType/Fontconfig text, and image decoding are available, but no built-in GPU renderer is included yet. You can supply a custom renderer via the [Plugin API](./plugin-reference/).
+- **macOS**: Not supported.
+- **Distribution**: vitreo is currently at version 0.1 and is added as a local path dependency rather than from crates.io.
+- **Assumptions**: These docs assume familiarity with basic Rust concepts—especially closures (`move || ...`), structs, and `Vec`—and general familiarity with CSS flexbox and hex colors.
+
+## Next steps
+
+- **New to vitreo?** Follow the [Quick start](./first-window/) to render your first window, then build a persistent application in the [To-do app tutorial](./todo-list/).
+- **Want to understand the architecture?** Start with [Signals](./signals/) and [Run-once execution](./run-once/).
+- **Solving a specific task?** Browse the **Guides** section for practical topics like [Layout and positioning](./arrange/), [Text inputs and forms](./inputs/), and [Packaging and distribution](./shipping/).
+- **Looking up an API?** Press <kbd>/</kbd> to search the documentation, or open the [Elements reference](./elements/).

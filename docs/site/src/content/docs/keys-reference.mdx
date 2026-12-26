@@ -1,0 +1,84 @@
+---
+title: "Keys, cursors, and roles"
+description: "Reference for virtual key constants in vitreo::key, pointer cursor variants in Cursor, auxiliary mouse buttons in AuxButton, and accessibility roles in Role."
+---
+
+
+<p class="vitreo-lead">Reference for virtual key constants in `vitreo::key`, pointer cursor variants in `Cursor`, auxiliary mouse buttons in `AuxButton`, and accessibility roles in `Role`.</p>
+
+## Virtual keys
+
+Keyboard handlers receive a `u32` virtual key code represented by constants in `vitreo::key`.
+
+| Constant | Key |
+| --- | --- |
+| `key::ENTER`, `key::ESCAPE`, `key::SPACE` | <kbd>Enter</kbd>, <kbd>Esc</kbd>, <kbd>Space</kbd> |
+| `key::TAB`, `key::BACKSPACE`, `key::DELETE`, `key::INSERT` | <kbd>Tab</kbd>, <kbd>Backspace</kbd>, <kbd>Delete</kbd>, <kbd>Insert</kbd> |
+| `key::LEFT`, `key::RIGHT`, `key::UP`, `key::DOWN` | Arrow keys |
+| `key::HOME`, `key::END`, `key::PAGE_UP`, `key::PAGE_DOWN` | Navigation keys |
+| `key::A` to `key::Z` | Letter keys (same code with or without <kbd>Shift</kbd>) |
+| `key::DIGIT_0`, `key::DIGIT_1`, `key::DIGIT_9` | Top-row digits; intermediate digits offset sequentially (e.g., `key::DIGIT_0 + 5`) |
+| `key::NUMPAD_0`, `key::NUMPAD_9` | Numpad digits; intermediate digits offset sequentially |
+| `key::NUMPAD_ADD`, `key::NUMPAD_SUBTRACT` | Numpad `+` and `-` |
+| `key::F1`, `key::F6`, `key::F10`, `key::F12` | Function keys; intermediate keys offset sequentially (e.g., `key::F1 + 4` for <kbd>F5</kbd>) |
+| `key::COMMA`, `key::PERIOD`, `key::SLASH`, `key::MINUS`, `key::EQUALS` | Punctuation keys by US keyboard position |
+| `key::SHIFT`, `key::CTRL`, `key::ALT`, `key::SUPER_LEFT`, `key::SUPER_RIGHT` | Modifier keys (`SUPER` is the <kbd>Windows</kbd> key) |
+| `key::MENU` | Context menu key |
+
+Other keys can be matched by their Windows virtual-key code; brackets, quotes, and semicolons have no named constants. Use `win::key_char(key, shift)` to resolve the character typed under the active keyboard layout.
+
+## Cursors
+
+Passed to `.cursor(…)`. By default, vitreo displays a pointer (hand) over clickable elements, a text beam over editable or selectable text, and the default arrow elsewhere.
+
+| Variant | Description |
+| --- | --- |
+| `Cursor::Auto` | Automatic platform cursor selection |
+| `Cursor::Default` | Standard arrow |
+| `Cursor::Pointer` | Hand pointer |
+| `Cursor::Text` | Vertical I-beam text cursor |
+| `Cursor::EwResize` | Horizontal resize arrows (left/right) |
+| `Cursor::NsResize` | Vertical resize arrows (up/down) |
+| `Cursor::NwseResize` | Diagonal resize arrows (top-left/bottom-right) |
+| `Cursor::NeswResize` | Diagonal resize arrows (top-right/bottom-left) |
+
+## Auxiliary mouse buttons
+
+Passed to `.on_aux_click(…)`.
+
+| Variant | Button |
+| --- | --- |
+| `AuxButton::Middle` | Middle mouse button (scroll wheel press) |
+| `AuxButton::Back` | Rear thumb button |
+| `AuxButton::Forward` | Front thumb button |
+
+## Accessibility roles
+
+Passed to `.role(…)` to describe an element's semantics to screen readers. The final column indicates whether a container (`row` or `column`) with that role derives its accessible name from descendant text; where `no`, provide an `.aria_label` if a name is required.
+
+| Variant | Semantics | Named by descendant text |
+| --- | --- | --- |
+| `Role::Hidden` | Decorative element excluded from the accessibility tree along with its children | — |
+| `Role::Text` | Plain text | no |
+| `Role::Heading` | Page or section heading | yes |
+| `Role::Image` | Meaningful image | no |
+| `Role::Button` | Action button | yes |
+| `Role::Link` | Navigation link | yes |
+| `Role::CheckBox` | Toggleable checkbox | yes |
+| `Role::Switch` | Binary on/off switch | yes |
+| `Role::Radio` | Single-selection radio option | yes |
+| `Role::Tab` | Individual tab | yes |
+| `Role::TabList` | Container of tabs | no |
+| `Role::Menu` | Container of menu items | no |
+| `Role::MenuItem` | Individual menu item | yes |
+| `Role::List` | Container of list items | no |
+| `Role::ListItem` | Individual list item | yes |
+| `Role::ComboBox` | Input that opens a list of options | yes |
+| `Role::Edit` | Editable text field | no |
+| `Role::Slider` | Range slider | no |
+| `Role::Progress` | Progress indicator | no |
+| `Role::Status` | Status line | yes |
+| `Role::Dialog` | Dialog container | no |
+| `Role::Group` | Logical group of elements | no |
+
+Built-in controls assign implicit roles automatically: `button` maps to `Button`, `input` to `Edit`, `slider` to `Slider`, `checkbox` to `CheckBox`, `switch` to `Switch`, `tabs` to a `TabList` of `Tab`s, `menu` to a `Button` that opens a `Menu` of `MenuItem`s, an open `.modal` (a `dialog` too) to `Dialog`, and any other element with `.on_click` to `Button`.

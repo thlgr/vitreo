@@ -1,0 +1,101 @@
+---
+title: "Styling and animation"
+description: "API reference for colors, backgrounds, gradients, borders, shadows, opacity, transforms, hover styling, and animations. For usage guides, see Styling and Animations and transitions."
+---
+
+
+<p class="vitreo-lead">API reference for colors, backgrounds, gradients, borders, shadows, opacity, transforms, hover styling, and animations. For usage guides, see [Styling](../style/) and [Animations and transitions](../animation/).</p>
+
+Unless noted, methods accept a plain value or a reactive closure (`Property<T>`), apply to any element, and trigger a repaint without running layout.
+
+## Colors and backgrounds
+
+Colors are `u32` RGB hex values (`0xRRGGBB`) without an alpha channel.
+
+| API | Description |
+| --- | --- |
+| `css("#rrggbb")` | `const fn` that parses a 6-digit hex string into a `u32`. Always pass 6 digits (`css("#fff")` evaluates to `0x000FFF`). |
+| `.color(c)` | Foreground text and icon color; inherited by children unless overridden. Default: the ink of the [default look](../style/#the-default-look), dark or light by what is behind it. |
+| `.background(c)` | Solid background color. On the root element, also sets the window background (default: `0xF3F4F6` on a light system, `0x17181B` on a dark one). On a `button`, `input` or `slider` it also ends the default hover and press colors. |
+| `.background_opt(f)` | Closure returning `Option<u32>`. `None` paints no background (useful for clearing a `button` background). |
+| `.background_alpha(a)` | Background opacity (`0.0..=1.0`, clamped). Applies to `.background` and `.background_image`, not `.background_linear`. Default: `1.0`. |
+| `.background_linear(grad)` | Paints a `LinearGradient` over the background color. |
+| `.background_image(grad)` | Paints a `RadialGradient` in place of the background color. |
+| `.background_attachment(mode)` | `BackgroundAttachment::Scroll` (default, fitted to element) or `Fixed` (fitted to window). Applies to `.background_image`. |
+| `.backdrop_blur(px)` | Blurs pixels behind the element (`0` disables blur). Pair with a translucent background. |
+
+### Gradients
+
+| API | Description |
+| --- | --- |
+| `LinearGradient::new(angle, stops)` | Angle in degrees (`0` up, `90` right, `180` down). Panics unless `stops` contains 2 to 8 finite `ColorStop` values (`MAX_STOPS = 8`). |
+| `grad.repeating()` / `grad.tile(w, h)` / `grad.stops()` | Repeats stops as stripes, tiles into a `w` by `h` box, or accesses the stop list. |
+| `ColorStop::part(c, alpha, at)` / `ColorStop::px(c, alpha, at)` | Creates a stop at a fractional position (`0.0..=1.0`) or pixel offset `at`. |
+| `RadialGradient { inner, outer, start, end }` | Center-to-edge gradient (`0.0` at center, `1.0` at corners). Panics if `end < start` or either bound is non-finite. |
+
+## Corners, borders, and shadows
+
+| API | Description |
+| --- | --- |
+| `.radius(px)` | Rounds all four corners (clamped to half the shorter side). Default: `0`. |
+| `.border(w, c)` | Inner border of width `w` px in color `c`, following `.radius`. Takes no layout space and paints over children. |
+| `.border_box(w, c)` | Same visual border, but reserves `w` px of layout space on all four sides (width changes trigger layout). |
+| `.border_top(w, c)` / `.border_right(w, c)` / `.border_bottom(w, c)` / `.border_left(w, c)` | Straight border on a single edge (ignores `.radius` and takes no layout space). |
+| `.border_style(style)` | `BorderStyle::Solid` (default), `Dashed`, or `Dotted`. Applies to all borders on the element. |
+| `.shadow(c, alpha, blur, x, y)` | Single drop shadow (plain values only). Replaces `.box_shadow`. |
+| `.box_shadow(shadows)` | Up to 4 `Shadow` layers (`Shadows::MOST = 4`; exceeding panics). Accepts one `Shadow`, an array, or a closure returning `Shadows` (`Shadows::NONE` for none). |
+| `Shadow::new(c, alpha, blur, x, y)` | Constructs a shadow. Chain `.spread(px)` and `.inset()`. |
+
+## Opacity, transforms, fades, and layers
+
+| API | Description |
+| --- | --- |
+| `.opacity(a)` | Whole-element opacity (`0.0..=1.0`). At `0.0`, the element retains layout space and still receives clicks. Default: `1.0`. |
+| `.transform(t)` | Translates or scales the painted output without affecting layout or hit-testing. Default: `Transform::IDENTITY`. |
+| `.rotate(degrees)` | `svg` only (panics on other elements). Rotates clockwise around the center in 5-degree increments. |
+| `.fade_edges(fade)` | Container (`row` or `column`). Fades content near edges and enables `.overflow_hidden()`. |
+| `.paint_layer()` | Container. Caches the element's rendered texture while fading or transforming (supported for areas from 256×256 up to 16M px², with no `canvas` or `backdrop_blur`). |
+| `paints(skip)` | Returns `Vec<Paint>` (`rect`, `radius`, `background`, `border`, `foreground`) of visible boxes ordered back to front. |
+
+### `Transform` and `EdgeFade`
+
+| API | Description |
+| --- | --- |
+| `Transform::translate(x, y)` | Translates painted output by `(x, y)` pixels. |
+| `Transform::scale(s)` | Scales around the transform origin (`1.0` = unscaled). Chain `.with_origin(x, y)` (default `(0.5, 0.5)`). |
+| `Transform::IDENTITY` / `t.is_identity()` | Identity transform constant and predicate. |
+| `EdgeFade::scroll(px)` | Fades top and bottom proportionally to scrolled distance, up to `px`. Chain `.whole()` or `.curve(pts)`. |
+| `EdgeFade::top(px)` / `bottom(px)` / `sides(l, r)` | Unconditionally fades the specified edges by `px`. |
+
+## Hover styling
+
+| Method | Description |
+| --- | --- |
+| `.hover(\|s\| …)` | Patches `element::Style` (`bg`, `bg_alpha`, `fg`, `radius`, `ring: element::Border`) at paint time while hovered. Multiple calls stack; not signal-tracked. |
+| `.background_hover(c)` | Background color applied while hovered. |
+| `.background_hover_alpha(a)` | Background opacity applied while hovered (`0.0..=1.0`). |
+| `.hover_only()` | Paints and receives clicks only while its parent container is hovered. Retains layout space. |
+
+## Animations
+
+Call animation constructors once during UI construction; their state persists for the lifetime of the app. Durations are in milliseconds.
+
+| Function | Description |
+| --- | --- |
+| `animate(target, ms, easing)` | Interpolates an `f32` toward `target()` over `ms` milliseconds using `easing`. Returns `Animated`. |
+| `animate_for(target, ms_fn, easing)` | Like `animate`, querying `ms_fn()` at the start of each transition (`0` jumps immediately). |
+| `animate_bool(target, ms, easing)` | Interpolates between `0.0` (`false`) and `1.0` (`true`). Returns `Animated`. |
+| `animate_bool_for(target, ms_fn, easing)` | `animate_bool` with dynamic duration. |
+| `cycle(period_ms, steps, running, frame)` | Loops `frame(t)` (`t` in `0.0..1.0`) in `steps` ticks per `period_ms` while `running()` is `true`. Returns `Signal<f32>`. |
+
+### `Animated` and `Easing`
+
+`Animated` is `Copy`.
+
+| API | Description |
+| --- | --- |
+| `anim.get()` / `anim.get_untracked()` | Returns the current `f32` value (tracked or untracked). |
+| `anim.present()` | Returns `true` while the value is above `0.0` or moving upward. Use with `.visible(move \|\| anim.present())`. |
+| `anim.animating()` | Returns `true` while an interpolation is active. Not tracked. |
+| `anim.signal()` | Returns the underlying read-only `Signal<f32>`. |
+| `Easing` | Variants: `Linear`, `Ease`, `EaseIn`, `EaseOut`, `EaseInOut`, `CubicBezier(x1, y1, x2, y2)`. Method: `sample(t) -> f32`. |

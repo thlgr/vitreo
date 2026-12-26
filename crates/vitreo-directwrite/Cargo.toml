@@ -1,0 +1,9 @@
+[package]
+name = "vitreo-directwrite"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "DirectWrite text engine for vitreo"
+
+[dependencies]
+vitreo-core = { path = "../vitreo-core" }

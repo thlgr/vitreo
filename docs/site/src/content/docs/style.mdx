@@ -1,0 +1,464 @@
+---
+title: "Styling"
+description: "Style elements with colors, borders, shadows, gradients, opacity, backdrop blur, and reactive themes using chainable CSS-like methods."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Style elements with colors, borders, shadows, gradients, opacity, backdrop blur, and reactive themes using chainable CSS-like methods.</p>
+
+Every visual element supports box styling properties such as `.padding(...)`, `.radius(...)`, `.background(...)`, and `.color(...)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let apples = || label("Fresh apples").background(0xA6E3A1).color(0x11111B);
+row([apples(), apples().padding(10).radius(8)]).gap(20).items_center().padding(16)
+```
+
+<WindowShot src="../img/style-room.png" alt={"Two green labels comparing unpadded square corners with padded rounded corners"} width={238} height={72} />
+
+</div>
+
+## The default look
+
+Buttons, inputs, sliders, checkboxes, switches, tabs, menus, dialogs and tooltips are ready to use without any styling:
+
+<div class="vitreo-pair tall">
+
+```rust
+let volume = signal(40);
+column([
+    row([button("Save", || {}), button("Cancel", || {})]).gap(6),
+    input("find", "", "Search"),
+    slider(0, 100, 40, |_| {}).on_slide(move |v| volume.set(v)),
+    text(move || format!("Volume {}", volume.get())),
+])
+.gap(10)
+.padding(16)
+```
+
+<WindowShot src="../img/style-default.png" alt={"Two buttons, a search field and a slider in the default look"} width={300} height={188} />
+
+</div>
+
+The colors come from what is behind each element: light on a light background, dark on a dark one. A window without a `.background(...)` is light or dark as the system is.
+
+Any property you set replaces that part and leaves the rest. `.radius(0)` squares the corners and keeps the colors; `.background(...)` changes the fill, and hover and press colors are then yours to give with `.background_hover(...)`.
+
+## Colors
+
+Specify colors as 24-bit RGB `u32` hex literals (`0xRRGGBB`) or parse CSS hex strings with `css("#rrggbb")`. `.background(...)` sets the box fill and `.color(...)` sets the foreground text and icon color.
+
+Pass a closure instead of a static value to bind any visual property to a signal:
+
+<div class="vitreo-pair">
+
+```rust
+let on = signal(false);
+column([button("Kitchen light", move || on.set(!on.get()))
+    .background(move || if on.get() { 0xF9E2AF } else { 0x2B2E35 })
+    .color(move || if on.get() { 0x11111B } else { 0xF0F2F5 })
+    .radius(8)])
+.padding(16)
+```
+
+<WindowShot src="../img/style-light.png" alt={"A yellow active button labeled Kitchen light"} width={144} height={68} />
+
+</div>
+
+Nearly every styling method accepts either a static value or a reactive closure; see [Run-once execution](../run-once/) for how bindings update.
+
+:::caution
+Always supply all six hex digits. `css("#fff")` parses as `0x000FFF` (bright blue) without a warning, and CSS color names such as `"red"` are not supported.
+:::
+
+## Window background and color inheritance
+
+The root element returned by `app()` fills the window, including when resized. Setting `.background(...)` on the root sets the window background, and setting `.color(...)` establishes the inherited foreground color:
+
+<div class="vitreo-pair">
+
+```rust
+column([
+    label("Lisbon"),
+    label("23°").font_size(40),
+    label("Rain later").color(0x1F5FBF),
+])
+.background(0xF3F4F6)
+.color(0x15181D)
+.padding(16)
+```
+
+<WindowShot src="../img/style-window.png" alt={"A light-themed window with dark inherited text and a blue accent line"} width={200} height={134} />
+
+</div>
+
+- **Foreground inheritance**: `.color(...)` cascades down the tree to descendant text and icons unless overridden locally.
+- **No other inheritance**: Backgrounds, borders, and font sizes (see [Typography and text](../text/)) apply only to the element they are set on.
+- **Default colors**: Text and controls without colors of their own adapt to the background they are on, so a light root needs no `.color(...)` to stay readable.
+
+## Borders
+
+Draw borders with `.border(width, color)`, or target individual sides with `.border_top`, `.border_right`, `.border_bottom`, and `.border_left`. Customize stroke patterns with `.border_style(...)` (`BorderStyle::Dashed` or `BorderStyle::Dotted`):
+
+<div class="vitreo-pair tall">
+
+```rust
+row([
+    label("All around").padding(10).radius(8).border(1, 0x5A616D),
+    label("One side").padding(10).border_bottom(2, 0x89B4FA),
+    label("Dashed").padding(10).radius(8).border(2, 0xF9E2AF).border_style(BorderStyle::Dashed),
+])
+.gap(16)
+.padding(16)
+```
+
+<WindowShot src="../img/style-lines.png" alt={"Three labels showing a solid rounded border, a bottom border, and a dashed border"} width={302} height={72} />
+
+</div>
+
+By default, `.border(...)` paints inside the box without reserving layout space, so thick borders can overlap content. Increase `.padding(...)` or use `.border_box(...)` to reserve space for the border width.
+
+## Shadows and glows
+
+Add drop shadows with `.shadow(color, alpha, blur, offset_x, offset_y)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let message = column([label("Ana").font_weight(600), label("Are you coming tonight?")])
+    .padding(16)
+    .radius(12)
+    .background(0xFFFFFF)
+    .shadow(0x000000, 0.2, 24, 0, 8);
+column([message]).padding(24).background(0xF3F4F6).color(0x15181D)
+```
+
+<WindowShot src="../img/style-shadow.png" alt={"A white card elevated with a soft drop shadow on a light surface"} width={280} height={120} />
+
+</div>
+
+On dark surfaces, combine a slightly elevated background with an inset top highlight and a deeper drop shadow using `.box_shadow([...])`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let card = column([label("Tomorrow").font_weight(600), label("Dentist at nine")])
+    .padding(16)
+    .radius(12)
+    .background(0x2B2E35)
+    .box_shadow([
+        Shadow::new(0xFFFFFF, 0.15, 0, 0, 1).inset(),
+        Shadow::new(0x000000, 0.5, 32, 0, 12),
+    ]);
+column([card]).padding(24).background(0x17181B)
+```
+
+<WindowShot src="../img/style-shadow-dark.png" alt={"A dark card with a 1 px inset top highlight and a soft bottom shadow"} width={280} height={120} />
+
+</div>
+
+`.box_shadow` accepts up to four `Shadow` entries, painted in order with the first on top. Call `.inset()` for inner shadows and `.spread(px)` to expand the shadow beyond the element's bounds.
+
+Using a bright color with zero offset creates a glow effect:
+
+<div class="vitreo-pair tall">
+
+```rust
+let play = button("Play", || {}).radius(18).background(0x89B4FA).color(0x11111B);
+column([play.shadow(0x89B4FA, 0.6, 24, 0, 0)]).padding(28)
+```
+
+<WindowShot src="../img/style-glow.png" alt={"A blue button surrounded by a matching blue glow"} width={112} height={92} />
+
+</div>
+
+:::tip
+Shadows are clipped by any ancestor that clips overflow (such as a scrollable container or `.overflow_hidden()`). Add padding inside the clipping ancestor so shadows are not cut off.
+:::
+
+## Hover states
+
+Elements—including buttons—do not change appearance on hover unless configured. For background-only highlights, use `.background_hover(color)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let entry = |name| label(name).stretch().padding(8).radius(6).background_hover(0x2B2E35);
+column(["Inbox", "Drafts", "Sent"].map(entry)).padding(16)
+```
+
+<WindowShot src="../img/style-hover.png" alt={"A vertical list with the hovered Drafts item highlighted"} width={200} height={140} />
+
+</div>
+
+To modify multiple properties on hover, pass a closure to `.hover(|style| ...)` that patches the element's `Style` (`fg`, `bg`, `bg_alpha`, `ring`, `radius`):
+
+<div class="vitreo-pair tall">
+
+```rust
+let card = row([label("Point at me")]).padding(12).radius(8).background(0x222429);
+column([card.hover(|look| {
+    look.fg = Some(0xFFFFFF);
+    look.ring = Some((1, 0x89B4FA));
+})])
+.padding(16)
+```
+
+<WindowShot src="../img/style-hover-more.png" alt={"A hovered card displaying white text and a 1 px blue ring"} width={200} height={76} />
+
+</div>
+
+For properties outside `Style` (such as shadows), track hover in a signal with `.on_hover(...)` and bind the property reactively:
+
+```rust
+let inside = signal(false);
+label("Pick me")
+    .on_hover(move |now| inside.set(now))
+    .box_shadow(move || {
+        if inside.get() { Shadow::new(0x89B4FA, 0.5, 20, 0, 0).into() } else { Shadows::NONE }
+    })
+```
+
+To reveal secondary actions only when their parent row is hovered—while reserving layout space so content does not shift—mark the child with `.hover_only()`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let file = |name| {
+    row([label(name).flex(1), button("Delete", || {}).radius(6).hover_only()])
+        .items_center()
+        .padding(4)
+        .padding_left(10)
+        .radius(8)
+        .background_hover(0x2B2E35)
+};
+column([file("report.pdf"), file("holiday.jpg")]).padding(12)
+```
+
+<WindowShot src="../img/style-hover-only.png" alt={"Two file rows where only the hovered row displays its Delete button"} width={280} height={112} />
+
+</div>
+
+- **Overlays blocking hover**: If a badge sits above a button and blocks hover events, add `.pointer_events(false)` to the badge (see [Event propagation](../events/)).
+- **Animated transitions**: Hover style patches switch instantaneously. For smooth hover transitions, see [Animations and transitions](../animation/).
+
+## Clipping rounded corners
+
+`.radius(...)` rounds only the container's own background and border. Add `.overflow_hidden()` to clip child elements—such as images—to the rounded corners:
+
+<div class="vitreo-pair tall">
+
+```rust
+let hills = || {
+    column([img("mountains.png").width(120), label("Hills").padding(8)])
+        .width(120)
+        .radius(16)
+        .background(0x2B2E35)
+};
+row([hills(), hills().overflow_hidden()]).gap(16).padding(16)
+```
+
+<WindowShot src="../img/style-corners.png" alt={"Two image cards comparing unclipped square image corners with overflow_hidden rounded corners"} width={288} height={142} />
+
+</div>
+
+Single-side borders (such as `.border_top`) always render straight and can protrude past rounded corners. Wrap the element in a parent `column` that holds `.radius(...)` and `.overflow_hidden()`.
+
+## Gradients
+
+Apply linear gradients with `.background_linear(LinearGradient::new(angle, stops))`, where `angle` is in degrees (`0` = up, `90` = right, `180` = down) and `stops` contains 2 to 8 `ColorStop` entries:
+
+<div class="vitreo-pair tall">
+
+```rust
+let morning = LinearGradient::new(135.0, &[
+    ColorStop::part(0xCBA6F7, 1.0, 0.0),
+    ColorStop::part(0x89B4FA, 1.0, 1.0),
+]);
+let hello = label("Good morning").font_size(24).padding(24).radius(12).color(0x11111B);
+column([hello.background_linear(morning)]).padding(16)
+```
+
+<WindowShot src="../img/style-gradient.png" alt={"A rounded banner with a 135-degree purple-to-blue linear gradient"} width={238} height={112} />
+
+</div>
+
+Each `ColorStop::part(color, alpha, position)` places a stop at a normalized position between `0.0` and `1.0`. Use `ColorStop::px(color, alpha, px)` with `.repeating()` for fixed-width repeating patterns such as stripes:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (light, dark) = (0x89B4FA, 0x6C93D8);
+let stripes = LinearGradient::new(90.0, &[
+    ColorStop::px(light, 1.0, 0.0),
+    ColorStop::px(light, 1.0, 8.0),
+    ColorStop::px(dark, 1.0, 8.0),
+    ColorStop::px(dark, 1.0, 16.0),
+]);
+column([column([]).height(12).radius(6).background_linear(stripes.repeating())]).padding(16)
+```
+
+<WindowShot src="../img/style-stripes.png" alt={"A rounded progress bar filled with repeating 8 px blue stripes"} width={260} height={44} />
+
+</div>
+
+For radial gradients, pass a `RadialGradient` to `.background_image(...)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let glow = RadialGradient { inner: 0xF9E2AF, outer: 0xF38BA8, start: 0.0, end: 0.9 };
+let evening = label("Good evening").font_size(24).padding(24).radius(12).color(0x11111B);
+column([evening.background_image(glow)]).padding(16)
+```
+
+<WindowShot src="../img/style-radial.png" alt={"A rounded banner with a radial gradient from yellow in the center to pink at the edges"} width={230} height={112} />
+
+</div>
+
+:::note
+- Gradients paint over the solid background, hiding `.background_hover`. Pass a reactive closure to the gradient method to change it on hover.
+- Axis-aligned gradients (vertical or horizontal) are fast at any size; keep angled gradients small to avoid expensive software/shader work.
+:::
+
+## Transparency and backdrop blur
+
+`.background_alpha(a)` adjusts only the element's background fill opacity, while `.opacity(a)` fades the entire element and its descendants (`1.0` is opaque, `0.0` is fully transparent):
+
+<div class="vitreo-pair tall">
+
+```rust
+let note = || label("Fresh paint").padding(16).radius(8).background(0x1F5FBF).color(0xFFFFFF);
+row([note(), note().background_alpha(0.3), note().opacity(0.3)]).gap(12).padding(16)
+```
+
+<WindowShot src="../img/style-faint.png" alt={"Three blue boxes comparing full opacity, 0.3 background_alpha, and 0.3 overall opacity"} width={374} height={84} />
+
+</div>
+
+Elements with `.opacity(0.0)` remain in the layout and still receive pointer clicks. Use `.visible(...)` to remove an element from both painting and hit-testing.
+
+Combine a translucent background with `.backdrop_blur(radius)` to create a frosted-glass effect:
+
+<div class="vitreo-pair">
+
+```rust
+column([
+    img("mountains.png").width(260),
+    label("Serra da Estrela, 4°")
+        .at(32, 116)
+        .padding(12)
+        .radius(10)
+        .color(0xFFFFFF)
+        .background(0xFFFFFF)
+        .background_alpha(0.2)
+        .backdrop_blur(16),
+])
+.padding(16)
+```
+
+<WindowShot src="../img/style-glass.png" alt={"A frosted-glass label blurred over a mountain photograph"} width={292} height={192} />
+
+</div>
+
+Backdrop blur recomputes whenever pixels behind the element change—virtually free over static images, but costly over continuously animating content.
+
+## Edge fades for scrollable lists
+
+Apply `.fade_edges(EdgeFade::scroll(px))` to fade the top and bottom edges of a scrollable column whenever additional content exists beyond that edge:
+
+<div class="vitreo-pair tall">
+
+```rust
+let at = signal(48);
+let songs = (1..=30).map(|n| label(format!("Song {n}")).padding(6));
+column([column(songs).height(152).scrollable(at).fade_edges(EdgeFade::scroll(40))])
+    .padding(16)
+```
+
+<WindowShot src="../img/style-fade.png" alt={"A scrolled song list fading smoothly at both top and bottom edges"} width={200} height={184} />
+
+</div>
+
+At scroll position `0`, the top edge remains sharp. For unconditional fades, use `EdgeFade::top(40)`, `EdgeFade::bottom(40)`, or `EdgeFade::sides(40, 40)`. For horizontally scrollable rows, bind `.fade_edges(move || at.get().fade(40))` using the `ScrollX` signal passed to `.scrollable_x`.
+
+## Application-wide themes
+
+Define a `Copy + PartialEq` palette struct for light and dark themes and store the active theme in a `Signal`:
+
+```rust
+#[derive(Clone, Copy, PartialEq)]
+struct Colors { page: u32, card: u32, text: u32, accent: u32 }
+
+const DARK: Colors =
+    Colors { page: 0x17181B, card: 0x222429, text: 0xF0F2F5, accent: 0x89B4FA };
+const LIGHT: Colors =
+    Colors { page: 0xF3F4F6, card: 0xFFFFFF, text: 0x15181D, accent: 0x1F5FBF };
+```
+
+Bind each styled property to the theme signal so toggling updates the entire UI in place:
+
+<div class="vitreo-pair tall">
+
+```rust
+let colors = signal(DARK);
+let switch = move || colors.set(if colors.get() == DARK { LIGHT } else { DARK });
+let change = button("Dark or light", switch)
+    .radius(8)
+    .background(move || colors.get().accent)
+    .color(move || colors.get().page);
+let card = column([label("Good evening, Ana"), change])
+    .gap(12)
+    .padding(16)
+    .radius(12)
+    .background(move || colors.get().card);
+column([card])
+    .padding(16)
+    .background(move || colors.get().page)
+    .color(move || colors.get().text)
+```
+
+<WindowShot src="../img/style-theme.png" alt={"A light-themed card toggled dynamically from a theme signal"} width={240} height={130} />
+
+</div>
+
+Because vitreo runs on a single thread, you can store the theme signal in a `thread_local!` to avoid threading it through every component helper:
+
+```rust
+thread_local! { static COLORS: Signal<Colors> = signal(DARK); }
+
+fn colors() -> Colors {
+    COLORS.with(|now| now.get())
+}
+
+fn card(words: &str) -> Element {
+    label(words).padding(16).radius(12).background(|| colors().card)
+}
+```
+
+:::note
+Two surfaces do not automatically inherit your root theme:
+- **Window title bar**: Configure OS dark mode explicitly (and query system preference) via [Windows](../windows/).
+- **Top-layer overlays**: Popovers, menus, and tooltips do not inherit the root `.color(...)`; set `.color(...)` on them directly (see [Menus, popups, and dialogs](../popups/)).
+:::
+
+## Common styling patterns
+
+| Goal | Usage |
+| --- | --- |
+| Pill or circle | `.radius(99)` (automatically clamped to half the height) |
+| Transparent button | `.background_opt(\|\| None)` |
+| Conditional background | `.background_opt(move \|\| on.get().then_some(0x313244))` |
+| Tiled gradient pattern | `.tile(8, 8)` on a `LinearGradient` |
+| Viewport-fixed gradient across boxes | `.background_attachment(BackgroundAttachment::Fixed)` alongside `.background_image` |
+| Custom slider palette | `.slider_colors(track, filled, knob)` |
+| Larger slider thumb with ring | `.slider_thumb(18, 4)` |
+| Raise above sibling elements | `.z_index(1)` |
+| Hide scrollbar | `.scrollbar_visible(false)` |
+| Global tooltip styling | `set_tooltip_style(\|tip\| tip.background(0xF9E2AF).color(0x11111B))` |
+| Styled text input | See [Text inputs and forms](../inputs/) |
+
+For every styling property, signature, and default value, see [Styling and animation](../style-reference/).

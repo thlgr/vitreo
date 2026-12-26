@@ -1,0 +1,407 @@
+---
+title: "Menus, popups, and dialogs"
+description: "Open menus, dialogs, tooltips, popovers, and toast notifications over the window."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Open menus, dialogs, tooltips, popovers, and toast notifications over the window.</p>
+
+`menu`, `dialog`, and `.tooltip(...)` are ready to use. Anything else is composed from standard elements lifted onto the top layer with `.popover(...)` or `.top_layer()`.
+
+## Tooltips
+
+<div class="vitreo-pair tall">
+
+```rust
+row([button("Save", || {}).tooltip("Keeps your changes")]).padding(16)
+```
+
+<WindowShot src="../img/popups-tooltip.png" alt={"A Save button displaying a dark tooltip underneath"} width={240} height={90} />
+
+</div>
+
+Tooltips appear after hovering briefly, automatically flip between above and below to stay inside the window, and dismiss on pointer leave or press. Embedded `\n` characters create line breaks, and passing a closure makes the tooltip text reactive.
+
+## Menus
+
+`menu(name, entries)` is a button that opens a list of entries below it. Each `item(name, run)` closes the menu, then calls `run`:
+
+<div class="vitreo-pair">
+
+```rust
+row([
+    menu("File", [
+        item("New", || {}).hint("Ctrl+N"),
+        item("Open…", || {}).hint("Ctrl+O"),
+        separator(),
+        item("Quit", win::quit),
+    ]),
+    menu("Edit", [item("Undo", || {}), item("Redo", || {})]),
+])
+.gap(6)
+.padding(16)
+```
+
+<WindowShot src="../img/popups-menu.png" alt={"A File menu open below its button, with New, Open and Quit and their shortcuts"} width={260} height={210} />
+
+</div>
+
+- **Keyboard**: the arrow keys, <kbd>Home</kbd>, and <kbd>End</kbd> move through the entries, <kbd>Enter</kbd> and <kbd>Space</kbd> choose one, and <kbd>Esc</kbd> closes the menu. Give the menu a `.focusable(key)` to open it from the keyboard as well.
+- **Shortcuts**: `.hint(text)` only shows the text. Handle the keys themselves with [`.on_window_key`](../clicks-and-keys/).
+- **Changing entries**: use `.visible(...)` on an `item` to leave it out while it does not apply.
+- **Styling**: properties chained on `menu(...)` style its button. Call `set_menu_style(|list| ...)` once at the start of `app()` to style the lists.
+
+## Dialogs
+
+`dialog(open, title, body, buttons)` shows a panel in the middle of the window while the `open` signal is `true`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let open = signal(false);
+let close = move || open.set(false);
+column([
+    button("Delete…", move || open.set(true)),
+    dialog(open, "Delete this file?", label("It goes to the recycle bin."), [
+        button("Cancel", close),
+        button("Delete", close),
+    ]),
+])
+.padding(16)
+```
+
+<WindowShot src="../img/popups-dialog.png" alt={"A dialog that asks Delete this file, with a Cancel and a Delete button"} width={460} height={230} />
+
+</div>
+
+- **Place it anywhere**: a dialog takes no room where it is written, and covers the whole window when it opens.
+- **The last button is the main one**: it has the accent color, and <kbd>Enter</kbd> presses it unless a field has the focus. Give it a `.background(...)` for a color of your own.
+- **Closing**: <kbd>Esc</kbd> and the cross set `open` to `false`. The buttons do only what you tell them. Chain `.on_click_outside(close)` to close it with a press outside the panel too.
+- **Styling**: properties chained on `dialog(...)` style its panel, which is 400 px wide unless you give it a `.width(...)`.
+
+`body` can be any element. To start in a field, call `element::focus(key)` when you open the dialog, and `element::select_all(key)` to have its text selected:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (open, name) = (signal(false), signal(String::from("Holiday")));
+let rename = move || {
+    open.set(true);
+    element::focus("name");
+    element::select_all("name");
+};
+let save = move || open.set(false);
+let field = input("name", name, "Name").on_submit(save);
+column([
+    button("Rename…", rename),
+    dialog(open, "Rename folder", field, [
+        button("Cancel", move || open.set(false)),
+        button("Rename", save),
+    ]),
+])
+.padding(16)
+```
+
+<WindowShot src="../img/popups-rename.png" alt={"A rename dialog with its field focused and the name selected"} width={460} height={250} />
+
+</div>
+
+When the dialog closes, the focus goes back to where it was. See [Text inputs and forms](../inputs/) for more about fields.
+
+## Anchored popovers
+
+Lift any element onto the top layer anchored to a target `Rect` with `.popover(anchor, placement)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (open, at) = (signal(false), signal(Rect::default()));
+let card = column([label("Ana Lima"), label("ana@example.com")])
+    .padding(12)
+    .radius(12)
+    .background(0x3A3F48)
+    .on_click_outside(move || open.set(false))
+    .visible(move || open.get())
+    .popover(move || at.get(), Placement::new(Side::Bottom, Align::Start));
+let ana = button("Ana", move || open.set(!open.get()))
+    .on_pointer_down(move || at.set(event_rect()));
+column([ana, card]).padding(16)
+```
+
+<WindowShot src="../img/popups-card.png" alt={"An Ana button with a contact popover card anchored directly below it"} width={260} height={140} />
+
+</div>
+
+Popovers render above the entire window without affecting layout or being clipped by ancestors. Combine `.popover(...)` with `.on_click_outside(...)` to dismiss on outside presses.
+
+:::caution
+Two ordering rules apply to popovers:
+1. **Capture `event_rect()` in `.on_pointer_down` on buttons**: A `button`'s click callback does not populate `event_rect()`. Record `at.set(event_rect())` in `.on_pointer_down`.
+2. **Call `.popover(...)` last**: `.popover(...)` returns an empty layout placeholder. Any modifiers chained after `.popover(...)` attach to the placeholder rather than the popup content.
+:::
+
+Clicks inside a popover pass through to underlying elements unless the popover handles them. Add `.on_pointer_down(|| {})` to block click-through (see [Event propagation](../events/)).
+
+## Select pickers
+
+Because `button` labels are static, build a select trigger from a `row` containing a reactive `text(...)` label and match the dropdown width to `at.get().w`. An `item` works in any column, not only in a `menu`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (size, open, at) = (signal("Medium"), signal(false), signal(Rect::default()));
+let sizes = ["Small", "Medium", "Large"].map(|name| item(name, move || size.set(name)));
+let list = column(sizes)
+    .min_width(move || at.get().w)
+    .padding(5)
+    .radius(12)
+    .background(0x3A3F48)
+    .on_pointer_down(move || open.set(false))
+    .on_click_outside(move || open.set(false))
+    .visible(move || open.get())
+    .popover(move || at.get(), Placement::new(Side::Bottom, Align::Start));
+let picker = row([text(move || size.get().into()).flex(1), label("▾")])
+    .width(140)
+    .padding(8)
+    .radius(9)
+    .background(0x2B2E35)
+    .on_click(move || {
+        at.set(event_rect());
+        open.set(!open.get());
+    });
+row([picker, list]).padding(16)
+```
+
+<WindowShot src="../img/popups-picker.png" alt={"A select dropdown displaying Medium with Small, Medium, and Large options below it"} width={220} height={180} />
+
+</div>
+
+On a `row`, `event_rect()` is available directly inside `.on_click`. For long option lists, add `.max_height(200).scrollable(scroll)` with a `signal(0)` so the dropdown scrolls rather than clipping at the window edge.
+
+## Context menus
+
+Anchor a popover to a zero-sized `Rect` at the pointer coordinates reported by `.on_context_menu(x, y)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (open, at) = (signal(false), signal(Rect::default()));
+let menu = column([item("Copy", || {}), item("Delete", || {})])
+    .padding(5)
+    .radius(12)
+    .background(0x3A3F48)
+    .on_pointer_down(move || open.set(false))
+    .on_click_outside(move || open.set(false))
+    .visible(move || open.get())
+    .popover(move || at.get(), Placement::new(Side::Bottom, Align::Start).offset(0));
+column([label("Right-click me"), menu])
+    .padding(16)
+    .on_context_menu(move |x, y| {
+        at.set(Rect { x, y, w: 0, h: 0 });
+        win::defer(move || open.set(true));
+    })
+```
+
+<WindowShot src="../img/popups-context.png" alt={"A context menu with Copy and Delete opened at the right-click position"} width={300} height={140} />
+
+</div>
+
+`win::defer` schedules `open.set(true)` after the current event completes. Without `defer`, right-clicking while the menu is already open would open it and immediately close it in the `.on_click_outside` pass.
+
+`.on_context_menu` also responds to <kbd>Shift</kbd>+<kbd>F10</kbd> and the Menu key on focused elements. In a list, mount a single shared context menu and store the clicked row's ID in a signal.
+
+## Nested submenus
+
+Declare a submenu popover *inside* its parent menu so vitreo treats clicks in the submenu as inside the parent's `.on_click_outside` boundary:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (more, beside) = (signal(false), signal(Rect::default()));
+let close = move || {
+    open.set(false);
+    more.set(false);
+};
+let second = column([item("notes.txt", close), item("todo.txt", close)])
+    .padding(5)
+    .radius(12)
+    .background(0x4A505B)
+    .shown(move || more.get())
+    .z_index(1)
+    .popover(move || beside.get(), Placement::new(Side::Right, Align::Start));
+let recent = item("Recent", move || {
+    beside.set(event_rect());
+    more.set(true);
+});
+let first = column([item("New", close), recent, second])
+    .min_width(120)
+    .padding(5)
+    .radius(12)
+    .background(0x3A3F48)
+    .on_click_outside(close)
+    .visible(move || open.get())
+    .popover(move || at.get(), Placement::new(Side::Bottom, Align::Start));
+```
+
+<WindowShot src="../img/popups-submenu.png" alt={"A File menu with a nested Recent submenu open to its right"} width={300} height={160} />
+
+</div>
+
+- **Use `.shown(...)` on nested popovers**: Hiding a nested popover with `.visible(...)` breaks the parent-child popup relationship and causes clicks in the submenu to close the parent menu.
+- **Stacking order**: Give the submenu `.z_index(1)` so it paints above the parent menu.
+- **Coordinated dismissal**: Close both signals in your shared `close` handler. To open submenus on hover instead of click, set `beside` and `more` inside `.on_hover(move |on| if on { ... })`.
+
+## Popover placement and flipping
+
+`Placement::new(side, align)` positions a popover on any side of its anchor (`Side::Top`, `Right`, `Bottom`, `Left`) and aligns its edges (`Align::Start`, `Center`, `End`):
+
+<div class="vitreo-pair tall">
+
+```rust
+let (open, at) = (signal(false), signal(Rect::default()));
+let note = move |name: &str, side| {
+    label(name)
+        .padding(8)
+        .radius(8)
+        .background(0x3A3F48)
+        .visible(move || open.get())
+        .popover(move || at.get(), Placement::new(side, Align::Center))
+};
+let middle = button("Press me", move || open.set(!open.get()))
+    .on_pointer_down(move || at.set(event_rect()));
+column([
+    middle,
+    note("Top", Side::Top),
+    note("Right", Side::Right),
+    note("Bottom", Side::Bottom),
+    note("Left", Side::Left),
+])
+.items_center()
+.justify_center()
+```
+
+<WindowShot src="../img/popups-sides.png" alt={"A centered button with popovers anchored on all four sides"} width={320} height={170} />
+
+</div>
+
+If a popover does not fit on the requested side, vitreo automatically flips it to the opposite side, adjusts alignment if needed, and clamps it within the window bounds.
+
+## Custom modals
+
+For a sheet or a page that is not a `dialog`, put `.modal(...)` on a layer that covers the window:
+
+<div class="vitreo-pair tall">
+
+```rust
+let open = signal(false);
+let close = move || open.set(false);
+let sheet = column([label("Shortcuts"), label("Ctrl+N  New file"), button("Close", close)])
+    .padding(20)
+    .gap(16)
+    .background(0x222429);
+let layer = row([sheet])
+    .justify_center()
+    .abs_left(0).abs_top(0).abs_right(0).abs_bottom(0)
+    .background(0x000000)
+    .background_alpha(0.5)
+    .modal(move || open.get())
+    .on_window_key(move |k| {
+        if k == key::ESCAPE {
+            open.set(false);
+        }
+        k == key::ESCAPE
+    })
+    .visible(move || open.get())
+    .top_layer();
+column([button("Shortcuts", move || open.set(true)), layer]).padding(16)
+```
+
+<WindowShot src="../img/popups-sheet.png" alt={"A sheet hanging from the top of the window over a dimmed backdrop"} width={340} height={190} />
+
+</div>
+
+- **`.top_layer()`**: Lifts the overlay above the rest of the window, positioned by its `abs_*` offsets.
+- **`.modal(...)`**: Traps focus and blocks pointer and keyboard input to elements behind the modal while `true`. Place it on the full-window layer rather than on the inner panel so clicks outside the panel are also blocked.
+- **Focus**: When the modal closes, the focus returns to the element that had it. Pass `.restore_focus(false)` alongside `.modal(...)` to manage that yourself.
+
+## Dismissing on Escape and window blur
+
+`menu` and `dialog` do this on their own. In the modal above, `.on_window_key` intercepts <kbd>Esc</kbd> and returns `true` to consume it. The same pattern works for popovers.
+
+:::caution
+Always place `.on_window_key(...)` **before** `.visible(...)` on modals and popovers; placing it after `.visible(...)` prevents it from receiving <kbd>Esc</kbd>.
+:::
+
+To close a popover when the window loses OS focus, watch `win::focused()`:
+
+```rust
+let open = signal(true);
+column([label("New"), label("Open")])
+    .visible(move || open.get())
+    .watch(move || win::focused().get(), move |here| if !here { open.set(false) })
+```
+
+## Toast notifications
+
+Combine `.abs_right`, `.abs_bottom`, `.top_layer()`, and a `Timer` (see [Effects and timers](../watching/)) for auto-dismissing notifications:
+
+<div class="vitreo-pair">
+
+```rust
+let (shown, timer) = (signal(false), Timer::new());
+let save = move || {
+    shown.set(true);
+    timer.start(2000, move || shown.set(false));
+};
+let note = label("Saved")
+    .padding(10)
+    .radius(8)
+    .background(0xA6E3A1)
+    .color(0x11111B)
+    .abs_right(16)
+    .abs_bottom(16)
+    .visible(move || shown.get())
+    .top_layer();
+column([button("Save", save), note]).padding(16)
+```
+
+<WindowShot src="../img/popups-note.png" alt={"A Save button with a green Saved toast pinned to the bottom-right corner"} width={260} height={110} />
+
+</div>
+
+Calling `timer.start(2000, ...)` again while the toast is visible resets the 2-second countdown.
+
+## Animated enter and exit transitions
+
+Drive popup opacity with `animate_bool` and bind `.visible` to `fade.present()` so the element remains mounted until the exit animation completes:
+
+```rust
+let fade = animate_bool(move || open.get(), 150, Easing::EaseOut);
+label("Hello there")
+    .opacity(move || fade.get())
+    .visible(move || fade.present())
+    .popover(move || at.get(), Placement::new(Side::Bottom, Align::Start))
+```
+
+Keep `.modal(...)` and `.on_click_outside(...)` bound to `open` (not `fade.present()`) so interaction releases immediately when closing starts. See [Animations and transitions](../animation/) for details.
+
+## Customizing tooltips
+
+Call `set_tooltip_style(...)` once at the start of `app()` to style every tooltip in the window. The callback receives an unstyled container, so provide a `.background(...)` explicitly:
+
+<div class="vitreo-pair tall">
+
+```rust
+set_tooltip_style(|tip| tip.radius(4).background(0xF9E2AF).color(0x11111B));
+column([button("Save", || {}).tooltip("Keeps your changes")])
+    .padding(16)
+    .padding_top(60)
+```
+
+<WindowShot src="../img/popups-tooltip-style.png" alt={"A custom yellow tooltip styled globally above a Save button"} width={240} height={110} />
+
+</div>
+
+Use `.tooltip_side(Side::Right, "...")` to prefer a specific side, or `.tooltip_hoverable("...")` to keep the tooltip open when the pointer moves onto it. For the full popup and tooltip API, see [Popups and drag-and-drop](../popup-reference/).

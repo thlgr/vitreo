@@ -1,0 +1,15 @@
+---
+interface Props {
+  src: string;
+  alt: string;
+  width?: number;
+  height?: number;
+}
+const { src, alt, width, height } = Astro.props;
+---
+<div class="vitreo-window not-content">
+  <div class="vitreo-titlebar" aria-hidden="true">
+    <span></span><span></span><span></span>
+  </div>
+  <img src={src} alt={alt} width={width} height={height} loading="lazy" decoding="async" />
+</div>

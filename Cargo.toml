@@ -1,0 +1,50 @@
+[package]
+name = "vitreo"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Retained-tree, signal-driven UI library with pluggable renderers, text engines, and image codecs"
+
+[workspace]
+members = ["crates/*"]
+exclude = ["bench", "crates/vitreo-web", "docs", "etc"]
+
+[features]
+default = ["gpu", "text", "images"]
+gpu = ["d3d11"]
+d3d11 = ["dep:vitreo-d3d11"]
+text = ["directwrite", "freetype"]
+directwrite = ["dep:vitreo-directwrite"]
+freetype = ["dep:vitreo-freetype"]
+images = ["dep:vitreo-image", "wic", "image-rs"]
+wic = ["dep:vitreo-wic"]
+image-rs = ["dep:vitreo-image-rs"]
+profile = ["vitreo-core/profile"]
+embed-assets = ["vitreo-core/embed-assets"]
+memtrace = ["vitreo-core/memtrace"]
+
+[dependencies]
+vitreo-core = { path = "crates/vitreo-core" }
+vitreo-image = { path = "crates/vitreo-image", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+vitreo-d3d11 = { path = "crates/vitreo-d3d11", optional = true }
+vitreo-directwrite = { path = "crates/vitreo-directwrite", optional = true }
+vitreo-wic = { path = "crates/vitreo-wic", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+vitreo-freetype = { path = "crates/vitreo-freetype", optional = true }
+vitreo-image-rs = { path = "crates/vitreo-image-rs", optional = true }
+
+[dev-dependencies]
+vitreo-image = { path = "crates/vitreo-image" }
+
+[target.'cfg(windows)'.dev-dependencies]
+vitreo-d3d11 = { path = "crates/vitreo-d3d11" }
+vitreo-directwrite = { path = "crates/vitreo-directwrite" }
+vitreo-wic = { path = "crates/vitreo-wic" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+vitreo-freetype = { path = "crates/vitreo-freetype" }
+vitreo-image-rs = { path = "crates/vitreo-image-rs" }
+

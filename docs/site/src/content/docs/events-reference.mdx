@@ -1,0 +1,91 @@
+---
+title: "Events and focus"
+description: "API reference for pointer handlers, sliders, keyboard focus management, keyboard shortcuts, modifier state, and headless dispatch helpers. For examples, see Pointer and keyboard events."
+---
+
+
+<p class="vitreo-lead">API reference for pointer handlers, sliders, keyboard focus management, keyboard shortcuts, modifier state, and headless dispatch helpers. For examples, see [Pointer and keyboard events](../clicks-and-keys/).</p>
+
+## Pointer handlers
+
+Calling the same handler method twice on one element replaces the previous closure.
+
+| Method | Description |
+| --- | --- |
+| `.on_click(f)` | Any element. Runs `f()` on left mouse press (or release inside `.drag_source`), and on <kbd>Enter</kbd>/<kbd>Space</kbd> when `.focusable` and focused. Sets the pointer (hand) cursor. |
+| `.on_pointer_down(f)` | Any element. Runs `f()` on left mouse press from outside in, before children receive the press. Consumes the press from parent `.on_click`. |
+| `.on_click_outside(f)` | Any element. Runs `f()` after a left or right press outside this element's bounds while visible. |
+| `.on_context_menu(f)` | Any element. Runs `f(x, y)` on right mouse press (and <kbd>Menu</kbd> or <kbd>Shift</kbd>+<kbd>F10</kbd>). Innermost handler wins. |
+| `.on_aux_click(f)` | Any element. Runs `f(AuxButton) -> bool` on middle or thumb button release (`AuxButton::Middle`, `Back`, `Forward`). Return `true` to consume. |
+| `.on_hover(f)` | Any element. Runs `f(true)` on hover enter and `f(false)` on leave, including when content scrolls beneath a stationary pointer. |
+| `.on_pointer_move(f)` | Any element. Runs `f(x, y)` in element-local pixels when the pointer moves over it. |
+| `.pointer()` | Any element. Displays the pointer (hand) cursor without attaching `.on_click`. |
+| `.cursor(c)` | Any element. Sets `Cursor` (plain value or closure). Default: `Cursor::Auto`. |
+| `.pointer_events(on)` | Any element. When `false`, pointer events, hover, wheel, and drops pass through. Default: `true`. |
+
+### Pointer helpers
+
+| Function | Description |
+| --- | --- |
+| `click_count()` | Returns `u32`: `1` for single click, `2` for double, `3` for triple (`0` for keyboard or screen reader activation). |
+| `pointer()` | Returns `Option<(i32, i32)>`: last pointer position in window pixels, or `None` when outside. Not a signal. |
+| `event_rect()` | Returns the `Rect` of the element whose handler is currently executing. Not set during a mouse click on `button`, `slider`, `input`, or a `Span::on_click` link. |
+| `engine::pointer_over(&el, x, y)` | Returns `true` if `el` is the frontmost element at `(x, y)`. |
+| `engine::last_click()` | Returns `Option<(i32, i32)>` of the last left or right mouse press. |
+
+## Sliders
+
+| API | Description |
+| --- | --- |
+| `slider(min, max, value, on_release)` | Horizontal integer slider (`i32`). Panics if `min > max`. Calls `on_release(v)` on mouse release. |
+| `.on_slide(f)` | `slider` only (panics elsewhere). Calls `f(v)` live during dragging whenever the value changes. |
+| `.slider_colors(track, fill, knob)` | `slider` only. Sets the three `0xRRGGBB` colors (plain values only). `knob` shows only with `.slider_thumb`. |
+| `.slider_thumb(size, border)` | `slider` only. Draws a thin track with a round thumb in place of the filled bar. Sets thumb diameter and optional border width in pixels (plain values only). |
+
+## Focus management
+
+Every `input` and `.focusable(key)` element within a window requires a unique string key.
+
+| API | Description |
+| --- | --- |
+| `.focusable(key)` | Any element. Enables keyboard focus under `key`. Clicking focuses it; <kbd>Enter</kbd>/<kbd>Space</kbd> invokes `.on_click`. |
+| `.on_focus_change(f)` | On an enabled `input` or `.focusable` element (panics otherwise). Runs `f(bool)` when focus enters or leaves. |
+| `.modal(on)` | Container (`row` or `column`). Traps focus, <kbd>Tab</kbd>, and `.on_window_key` inside while `on` is `true`, and restores previous focus on close. |
+| `.restore_focus(on)` | Container. Setting `false` prevents `.modal` from restoring previous focus on close. Default: `true`. |
+| `element::focus(key)` | Focuses `key` immediately, or waits up to 1 second for it to appear. Refused if behind an open modal. |
+| `element::blur()` | Clears current focus. |
+| `element::focused(key)` | Returns `bool` indicating whether `key` currently has focus (not tracked). |
+| `element::focus_key()` | Returns `Option<String>` of the currently focused key (not tracked). |
+| `element::focus_signal()` | Read-only `Signal<Option<String>>` of the focused key. |
+| `element::focus_ring()` | Read-only `Signal<Option<String>>` active only after keyboard navigation (`:focus-visible`). |
+| `element::focus_next(backward)` | Moves focus to the next (or previous) focusable element. Returns `bool`. |
+| `element::set_tab_focus(on)` | Enables or disables <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> focus traversal. Disabled by default. |
+| `element::typing()` | Returns `true` while focus is inside an `input`. |
+| `engine::reachable(key)` | Returns `true` if input `key` is visible and not blocked by a modal. |
+
+## Keyboard handlers and modifiers
+
+Virtual key codes are `u32` constants in `vitreo::key` (see [Keys, cursors, and roles](../keys-reference/)). Return `true` from a key handler to consume the key and suppress character input.
+
+| API | Description |
+| --- | --- |
+| `.on_key(f)` | Any element. Runs `f(vk, ctrl, shift) -> bool` while this element or a descendant has focus. |
+| `.on_window_key(f)` | Any element. Runs `f(vk) -> bool` for window-wide shortcuts while visible and not behind a modal. Chain before `.visible`. |
+| `engine::set_key_capture(f)` | Window-wide `f(vk) -> bool` invoked before all other handlers (including modals). One per window. |
+| `engine::set_global_key(f)` | Window-wide `f(vk) -> bool` invoked after `.focusable` and `.on_window_key`, before a focused `input`. |
+| `engine::set_global_key_up(f)` | Window-wide `f(vk) -> bool` invoked on key release (Windows only). |
+| `engine::set_global_char(f)` | Window-wide `f(char) -> bool` invoked for typed characters when no `input` is focused. |
+| `engine::set_ime_rect(f)` | Custom IME candidate box callback `Fn() -> Option<Rect>` (Windows only). |
+| `win::modifiers()` | `Signal<win::Modifiers>` (`ctrl`, `shift`, `alt`, `meta`). |
+| `win::ctrl_down()` / `shift_down()` / `alt_down()` / `super_down()` | Snapshot `bool` modifier queries for use inside handlers. |
+| `win::key_repeat()` | Returns `true` inside a key handler when the key press is an auto-repeat (Windows only). |
+| `win::key_char(vk, shift)` | Returns `Option<char>` produced by `vk` under the current keyboard layout (US layout on Linux). |
+
+## Headless testing helpers
+
+| Function | Description |
+| --- | --- |
+| `engine::layout_tree(&root, w, h)` | Lays out `root` within a `w` by `h` area without opening a window. Returns computed height. |
+| `engine::click_at(&root, x, y)` | Dispatches a left click at `(x, y)` in `root`. Returns `bool`. |
+| `engine::context_menu_at(&root, x, y)` | Dispatches a right click at `(x, y)` in `root`. Returns `bool`. |
+| `engine::aux_down(btn, x, y)` / `engine::aux_up_at(&root, btn, x, y)` | Dispatches a middle or thumb button click in `root`. |

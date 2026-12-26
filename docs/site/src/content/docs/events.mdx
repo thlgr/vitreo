@@ -1,0 +1,108 @@
+---
+title: "Event propagation"
+description: "vitreo routes pointer presses through a capture-then-target pipeline, resolves overlaps by paint order, and dispatches keyboard events through focus and window-shortcut tiers."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">vitreo routes pointer presses through a capture-then-target pipeline, resolves overlaps by paint order, and dispatches keyboard events through focus and window-shortcut tiers.</p>
+
+<div class="vitreo-pair tall">
+
+```rust
+let heard = signal(String::new());
+let note = move |who: &str| heard.update(|h| h.push_str(who));
+let save = button("Save", move || note("button."));
+column([
+    row([save])
+        .on_pointer_down(move || note("row, then "))
+        .on_click(move || note("row's click.")),
+    text(move || heard.get()),
+])
+.gap(8)
+.padding(16)
+```
+
+<WindowShot src="../img/events-order.png" alt={"Save button above the text \"row, then button.\""} width={280} height={100} />
+
+</div>
+
+Clicking **Save** outputs `"row, then button."`. The row's `.on_pointer_down` runs first, then the button's `.on_click`; the row's `.on_click` does not run.
+
+## Capture vs. target handlers
+
+Pointer presses use two distinct handler types:
+
+- **`.on_pointer_down` (capture, outside-in)**: Fires for every ancestor from the window root down to the target before click dispatch begins.
+- **`.on_click` (target, inside-out)**: Fires only on the innermost element with an `.on_click` handler, then stops propagation.
+
+| Row handler | Press on button | Press on row beside button |
+| --- | --- | --- |
+| `.on_click` | Only the button runs | The row runs |
+| `.on_pointer_down` | The row, then the button | The row runs |
+
+This lets a clickable list row contain an inline delete button without firing the row's click handler when the delete button is pressed.
+
+:::note
+An element with `.on_pointer_down` is treated as having consumed the press, so `.on_click` handlers on outer ancestors do not run.
+:::
+
+## Press-on-down timing
+
+vitreo fires `.on_click` immediately on pointer-down rather than waiting for pointer-up. This reduces perceived latency and has two implications:
+
+- **Double clicks**: Both the first and second press invoke the handler. Call `click_count()` to distinguish single, double, or triple clicks.
+- **Drag sources**: Elements with [`.drag_source`](../drag-and-drop/) are the exception—they defer `.on_click` until pointer-up so a drag gesture does not also trigger a click.
+
+## Hit-testing and overlapping elements
+
+Where elements overlap, vitreo hit-tests in reverse paint order (topmost first). If the topmost element has no pointer handler, the press falls through to elements behind it.
+
+:::tip
+An overlay panel without a handler lets clicks pass through to elements underneath. Attach `.on_pointer_down(|| {})` to make it opaque to pointer presses.
+:::
+
+Hover testing is stricter: it stops at the topmost visual element even if that element has no handler. An unhandled overlay blocks hover styles underneath while still letting clicks fall through.
+
+## Clipping and transforms
+
+Hit-testing requires the pointer to lie within every ancestor's bounding box. Content that visually overflows a parent cannot receive clicks. Similarly, `.transform` offsets only visual rendering—interactive hit bounds remain at the element's laid-out position.
+
+For menus and tooltips that must extend beyond their parent's bounds, use `.popover` to lift them to the top of the window layer.
+
+## Outside clicks
+
+`.on_click_outside` handlers (commonly used to dismiss menus) run last, after all pointer-down and click handlers complete.
+
+The active set of `.on_click_outside` listeners is snapshotted before the first handler executes. This prevents a button press from opening a menu and immediately closing it during the same click.
+
+## Keyboard focus and dispatch order
+
+Keyboard events route through focus. Text inputs acquire focus when clicked; other elements can accept focus with [`.focusable`](../clicks-and-keys/).
+
+vitreo offers each key event in priority order until a handler returns `true` (consumed):
+
+1. The focused non-input element (such as a button or row) and its ancestors, inside-out.
+2. Window shortcuts (`.on_window_key`), topmost first.
+3. The focused text input and its ancestors, inside-out.
+
+Text inputs run after window shortcuts because inputs consume almost every key—giving them first priority would block shortcuts such as <kbd>Ctrl</kbd>+<kbd>F</kbd> or <kbd>Esc</kbd>.
+
+:::caution
+A single-letter `.on_window_key` shortcut (such as <kbd>N</kbd>) intercepts that key before text inputs receive it. Check `element::typing()` and return `false` while the user is typing.
+:::
+
+Returning `true` also suppresses character insertion for that key press, so return `true` only when the key was actually handled. Two additional app-wide hooks (before step 1 and between steps 2 and 3) are documented in [Events and focus](../events-reference/).
+
+## Modal dialogs
+
+While a [dialog](../popups/) with `.modal` is open, elements behind it cannot receive keyboard events or focus, and pointer presses inside the modal's bounding box stay trapped inside it.
+
+Presses outside the modal's bounding box still reach underlying elements unless the dialog is backed by a full-window backdrop layer.
+
+## Next steps
+
+- Trace what happens after handlers mutate signals in [Update cycle](../updates/).
+- See practical input patterns in [Pointer and keyboard events](../clicks-and-keys/).
+- Look up all event and focus APIs in [Events and focus](../events-reference/).

@@ -1,0 +1,114 @@
+---
+title: "Lists and keys"
+description: "Keyed list bindings synchronize a container's children with a reactive collection, reusing existing row elements and preserving their state across reorders and updates."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+import Demo from '../../components/Demo.astro';
+
+
+<p class="vitreo-lead">Keyed list bindings synchronize a container's children with a reactive collection, reusing existing row elements and preserving their state across reorders and updates.</p>
+
+<Demo name="keys" />
+
+Click a row to change its state, then shuffle the list. The state moves with the item because vitreo reorders the existing row element instead of rebuilding it.
+
+## Basic keyed lists with .each
+
+Attach `.each` to an empty `column` or `row` to bind its children to a collection:
+
+<div class="vitreo-pair tall">
+
+```rust
+let fruit = signal(vec!["Apple", "Pear", "Plum"]);
+column([]).each(move || fruit.get(), |name| *name, |name| label(*name)).padding(16)
+```
+
+<WindowShot src="../img/keys-fruit.png" alt={"Column displaying Apple, Pear, and Plum"} width={200} height={100} />
+
+</div>
+
+`.each` replaces all children of its container, so place static siblings such as headings in an outer container. It takes three closures:
+
+1. **Items closure**: Reads a signal and returns the current list of items.
+2. **Key closure**: Extracts a unique, stable key for each item.
+3. **Row builder**: Receives one item and returns its `Element`.
+
+## How reconciliation works
+
+When the items signal changes, vitreo reconciles the new list against existing rows by key:
+
+- **Key exists, item equal (`PartialEq`)**: The existing row is kept as-is; the row builder does not run.
+- **Key exists, item changed**: Only that row's builder re-runs.
+- **New key**: A new row is built and inserted.
+- **Missing key**: The removed row is dropped.
+
+Because unchanged items are matched by key, sorting a list of 1,000 items constructs zero new rows—it only updates their order.
+
+## Choosing stable keys
+
+Use a stable identifier from your data model, such as an ID field:
+
+```rust
+#[derive(Clone, PartialEq)]
+struct Task {
+    id: u32,
+    title: String,
+}
+
+fn tasks(list: Signal<Vec<Task>>) -> Element {
+    column([]).each(move || list.get(), |task| task.id, |task| label(&task.title))
+}
+```
+
+Avoid using list indices as keys. Prepending an item shifts every subsequent index, making every row appear modified and attaching per-row state to the wrong items.
+
+:::caution
+Every item in a list must produce a unique key. Duplicate keys cause vitreo to panic with `"each() keys must be unique"`.
+:::
+
+## Granular row updates with .each_item
+
+With `.each`, modifying any field of an item rebuilds the entire row. For rows with frequently changing fields—such as a progress percentage ticking multiple times per second—use `.each_item`.
+
+`.each_item` passes a signal-like handle to the row builder. The row itself is built once, and only the inner closures reading the handle re-run when the item changes:
+
+```rust
+fn downloads(list: Signal<Vec<Download>>) -> Element {
+    column([]).each_item(move || list.get(), |d| d.id, |item| {
+        let progress = item.clone();
+        row([
+            text(move || item.with(|d| d.name.clone())),
+            text(move || progress.with(|d| format!("{}%", d.percent))),
+        ])
+        .gap(12)
+    })
+}
+```
+
+## Virtualizing large lists with .each_lazy
+
+`.each` builds every row eagerly, including rows far outside the viewport. For lists with thousands of items, use `.each_lazy` to build only the rows near the visible scroll window.
+
+<Demo name="lazy" />
+
+`.each_lazy` takes an extra height-estimate closure (in pixels) immediately after the key closure:
+
+```rust
+let numbers = signal((1..=10_000).collect::<Vec<u32>>());
+let scroll = signal(0);
+column([])
+    .each_lazy(move || numbers.get(), |n| *n, |_| 32, |n| label(format!("Row {n}")).height(32))
+    .scrollable(scroll)
+```
+
+Off-screen rows are represented as blank placeholders using the estimated height so total list length and scrollbar proportions remain accurate. Once a row is built, vitreo caches its actual measured height.
+
+:::note
+Virtualized rows scrolled far out of view are unmounted and rebuilt from their item data when scrolled back into view. Store state that must survive scrolling in the item data rather than in `local`.
+:::
+
+## Next steps
+
+- Learn practical scrolling patterns in [Lists and scrolling](../lists/).
+- Manage per-row UI state in [Local row state](../local-state/).

@@ -1,0 +1,249 @@
+---
+title: "Images, icons, and canvas"
+description: "Load raster and SVG images, control aspect ratios and masks, render crisp vector icons, and draw custom graphics with canvas."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Load raster and SVG images, control aspect ratios and masks, render crisp vector icons, and draw custom graphics with `canvas`.</p>
+
+Display an image file with `img(path)`:
+
+<div class="vitreo-pair">
+
+```rust
+column([img("mountains.png").width(260)]).padding(16)
+```
+
+<WindowShot src="../img/pictures-photo.png" alt={"A 260 px wide mountain landscape illustration"} width={292} height={192} />
+
+</div>
+
+Setting only `.width(...)` (or only `.height(...)`) preserves the image's aspect ratio; setting neither renders it at its intrinsic pixel dimensions. Vitreo supports PNG, JPEG, BMP, WebP, SVG, and any format supported by the OS codec (GIF files display their first frame only).
+
+Paths resolve relative to the working directory at launch. Bundle assets into your binary before distributing the application (see [Packaging and distribution](../shipping/)).
+
+## Fitting images into boxes
+
+When both width and height are fixed, set `.object_fit(...)` to avoid distorting the image:
+
+<div class="vitreo-pair tall">
+
+```rust
+let square = |fit| img("mountains.png").size(84).object_fit(fit).background(0x2B2E35);
+row([square(ImageFit::Contain), square(ImageFit::Cover)]).gap(12).padding(16)
+```
+
+<WindowShot src="../img/pictures-fit.png" alt={"Two 84 px square thumbnails comparing ImageFit::Contain with letterboxing and ImageFit::Cover with cropping"} width={212} height={116} />
+
+</div>
+
+- **`ImageFit::Contain`**: Scales the entire image to fit inside the box, leaving empty space on the excess axis.
+- **`ImageFit::Cover`**: Scales the image to fill the box completely, cropping the overflow.
+- **`ImageFit::Fill`**: Stretches the image to match the box dimensions without preserving aspect ratio.
+
+Combine `ImageFit::Cover` with a `.radius(...)` equal to half the size for circular avatars:
+
+<div class="vitreo-pair tall">
+
+```rust
+column([img("mountains.png").size(64).object_fit(ImageFit::Cover).radius(32)]).padding(16)
+```
+
+<WindowShot src="../img/pictures-round.png" alt={"A 64 px circular cropped avatar image"} width={96} height={96} />
+
+</div>
+
+## Constraining image width
+
+| Behavior | Usage |
+| --- | --- |
+| Natural size, capped at container width | `img(path).max_w_full()` |
+| Always fill container width | `img(path).stretch()` |
+| Natural size, capped at 320 px | `image(path, 320)` |
+
+## Preventing layout shift
+
+Images decode asynchronously on a background thread so the window opens immediately. Until an image finishes probing its dimensions, its intrinsic size is unknown, which can shift content below it when it loads. Specify explicit `.width(...)` and `.height(...)` (or `.size(...)`) to reserve its space upfront.
+
+## Detecting load state and errors
+
+Missing or unreadable images render blank without panicking. Query `image_failed(path)` and `image_size(path)` inside `win::on_wake(...)`, which runs whenever background work finishes:
+
+```rust
+let status = signal("Loading…");
+win::on_wake(move || {
+    if image_failed("photo.jpg") {
+        status.set("Couldn't open the picture");
+    } else if image_size("photo.jpg").is_some() {
+        status.set("");
+    }
+});
+column([img("photo.jpg"), text(move || status.get().to_string())])
+```
+
+`image_failed` and `image_size` are non-reactive queries rather than signals, so reading them inside a `text` closure alone will not trigger updates.
+
+## Dynamic image sources
+
+`img(...)` takes a static path. Wrap it in `reactive(...)` (see [Run-once execution](../run-once/)) when switching images dynamically:
+
+```rust
+let page = signal(1);
+column([
+    reactive(move || img(format!("page{}.png", page.get()))),
+    button("Next", move || page.set(page.get() + 1)),
+])
+```
+
+Decoded images are cached by file path. Overwriting a file on disk at the same path does not invalidate the cache—write updated files under a distinct filename.
+
+## Icons and vector paths
+
+To tint an icon file with the inherited foreground `.color(...)` (including hover color changes), add `.mask_image()`:
+
+<div class="vitreo-pair">
+
+```rust
+row([img("heart.svg").size(20).mask_image(), label("Favourites")])
+    .color(0x89B4FA)
+    .gap(8)
+    .items_center()
+    .padding(16)
+```
+
+<WindowShot src="../img/pictures-icon.png" alt={"A blue heart icon tinted via mask_image alongside a matching Favourites label"} width={160} height={52} />
+
+</div>
+
+For resolution-independent inline vector icons without external files, define a `const Svg` using SVG path data (`d="..."`) and render it with `svg(icon, width, height)`:
+
+<div class="vitreo-pair">
+
+```rust
+const CHECK: Svg = Svg::stroked([0.0, 0.0, 24.0, 24.0], 2.0, &["M5 12l5 5L20 7"]);
+column([svg(CHECK, 32, 32).color(0xA6E3A1)]).padding(16)
+```
+
+<WindowShot src="../img/pictures-check.png" alt={"A crisp green vector checkmark rendered from inline SVG path data"} width={64} height={64} />
+
+</div>
+
+- **`Svg::stroked(view_box, stroke_width, paths)`** and **`Svg::filled(view_box, paths)`**: Render sharply at any size and support `.rotate(degrees)`.
+- **External SVG files (`img("icon.svg")`)**: Rasterize at the `width` and `height` attributes declared in the SVG file. Scaling a small SVG file up produces soft edges—increase its `width`/`height` attributes while keeping the `viewBox` unchanged.
+
+## Icons by name
+
+Every icon of [Iconify](https://icon-sets.iconify.design) (Material, Lucide, Tabler, Phosphor, Font Awesome, flags, emoji, logos) works by its name. Add the `iconify` crate:
+
+```toml
+[dependencies]
+iconify = "0.3"
+```
+
+Then give the name to `.icon` on a button, or to `svg` anywhere else:
+
+<div class="vitreo-pair tall">
+
+```rust
+row([
+    button("Home", || {}).icon(iconify::svg!("mdi:home")),
+    button("Delete", || {}).icon(iconify::svg!("lucide:trash-2")),
+    button("", || {}).icon(iconify::svg!("tabler:settings")).aria_label("Settings"),
+    svg(iconify::svg!("logos:firefox"), 32, 32),
+])
+.gap(8)
+.items_center()
+.padding(16)
+```
+
+<WindowShot src="../img/pictures-icon-names.png" alt={"Home and Delete buttons with icons, a square settings button, and the Firefox logo"} width={356} height={68} />
+
+</div>
+
+The icon is downloaded the first time you compile and becomes part of the app.
+
+## SVG tags
+
+`svg` and `.icon` also take a whole `<svg>` tag:
+
+<div class="vitreo-pair tall">
+
+```rust
+const HEART: &str = r##"<svg viewBox="0 0 24 24">
+    <path fill="#f38ba8" d="M12 21C5 15 2 12 2 8a5 5 0 0 1 10-2a5 5 0 0 1 10 2c0 4-3 7-10 13z"/>
+</svg>"##;
+column([svg(HEART, 32, 32)]).padding(16)
+```
+
+<WindowShot src="../img/pictures-svg-tag.png" alt={"A pink heart drawn from an SVG tag"} width={64} height={64} />
+
+</div>
+
+- **Colors**: The ones in the tag stay. `currentColor`, or a tag with no color, follows `.color(...)`.
+- **From a file**: `svg(include_str!("logo.svg"), 32, 32)`.
+- **Not drawn**: Text, filters (blur, shadow), patterns, and embedded images.
+
+## Custom drawing with canvas
+
+Draw custom 2D graphics with `canvas(width, height, |rect| ...)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let days = [3, 7, 4, 9, 6];
+let chart = canvas(200, 80, move |r| {
+    for (i, day) in days.iter().enumerate() {
+        let (x, h) = (i as i32 * 42, day * 8);
+        let bar = Rect { x: r.x + x, y: r.y + r.h - h, w: 32, h };
+        raster::fill_rounded(bar, 0x89B4FA, 4);
+    }
+});
+column([chart]).padding(16)
+```
+
+<WindowShot src="../img/pictures-chart.png" alt={"A five-bar chart drawn with raster::fill_rounded inside a canvas"} width={232} height={112} />
+
+</div>
+
+The `Rect` passed to the draw closure is in window coordinates—always offset your drawing calls from `r.x` and `r.y` rather than `0`. For the full set of `raster::*` primitives (rounded rects, circles, outlines, pie slices, gradients, shadows, and text), see [Elements](../elements/).
+
+A `canvas` draw closure is fixed at mount and does not track signals. Wrap it in `reactive(...)` when its output depends on signals:
+
+<div class="vitreo-pair tall">
+
+```rust
+let level = signal(60);
+let bar = reactive(move || {
+    let level = level.get();
+    canvas(200, 8, move |r| raster::fill(Rect { w: level, ..r }, 0x89B4FA))
+});
+let more = button("More", move || level.set(level.get() + 40));
+column([bar, row([more])]).gap(12).padding(16)
+```
+
+<WindowShot src="../img/pictures-bar.png" alt={"A reactive progress bar rendered in a canvas above a More button"} width={232} height={92} />
+
+</div>
+
+For antialiased vector paths or custom pixel buffers, see [Custom elements](../own-elements/).
+
+## Inverting images for dark mode
+
+Invert light-background diagrams for dark themes with `.invert(amount)` (`0.0` to `1.0`, static or reactive):
+
+```rust
+let dark = signal(true);
+img("diagram.png").invert(move || if dark.get() { 1.0 } else { 0.0 })
+```
+
+## Reading raw pixel data
+
+Call `image_rgba(path)` to synchronously decode an image into `(width, height, rgba_bytes)`. Because this blocks the UI thread while decoding, reserve it for small images.
+
+:::note
+Decoded buffers for large photos are cached on disk in a `vitreo-decoded` directory inside the user's temporary folder (up to 16 entries persist across runs) to speed up subsequent launches. Keep this in mind if your application displays sensitive images.
+:::
+
+For accessible image descriptions, see [Accessibility](../accessibility/). For all image and drawing primitives, see [Elements](../elements/).

@@ -1,0 +1,13 @@
+[package]
+name = "vitreo-d3d11"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Direct3D 11 drawing backend for vitreo"
+
+[features]
+profile = []
+memtrace = ["vitreo-core/memtrace"]
+
+[dependencies]
+vitreo-core = { path = "../vitreo-core" }

@@ -1,0 +1,99 @@
+---
+title: "Crates and features"
+description: "Reference for the vitreo workspace crates, Cargo feature flags, plugin-specific exports, and build prerequisites. For architectural background, see Architecture."
+---
+
+
+<p class="vitreo-lead">Reference for the vitreo workspace crates, Cargo feature flags, plugin-specific exports, and build prerequisites. For architectural background, see [Architecture](../parts/).</p>
+
+## Adding vitreo to `Cargo.toml`
+
+vitreo is not published on crates.io; depend on it by local path:
+
+```toml
+[dependencies]
+vitreo = { path = "../vitreo" }
+```
+
+To select features individually, disable default features first:
+
+```toml
+[dependencies]
+vitreo = { path = "../vitreo", default-features = false, features = ["gpu", "text"] }
+```
+
+## Feature flags
+
+| Feature | Default | Enables | When disabled |
+| --- | --- | --- | --- |
+| `gpu` | on | Hardware-accelerated rendering (`d3d11`). | `vitreo::run` returns a `no renderer` error. |
+| `text` | on | Text shaping and fonts (`directwrite`, `freetype`). | `vitreo::run` returns a `no text engine` error; `load_font` and `Font` are unavailable. |
+| `images` | on | Image decoding and elements (`wic`, `image-rs`). | `img`, `image`, and image helpers are unavailable. |
+| `embed-assets` | off | Bundles an asset directory into the binary (see [Packaging and distribution](../shipping/)). | `embedded` always returns `None`. |
+| `profile` | off | Exposes the `profile` module for per-phase frame timing. | Module is not compiled. |
+| `memtrace` | off | Exposes the `memtrace` module for allocation attribution. Windows only; incompatible with a custom global allocator. | Module is not compiled. |
+
+Backend-specific features enabled by the groups above:
+
+| Feature | Description |
+| --- | --- |
+| `d3d11` | Enables `vitreo-d3d11` (Windows only). |
+| `directwrite` | Enables `vitreo-directwrite` (Windows only). |
+| `freetype` | Enables `vitreo-freetype` (Linux only). |
+| `wic` | Enables `vitreo-wic` (Windows only; requires `images`). |
+| `image-rs` | Enables `vitreo-image-rs` (active on Linux; no-op on Windows). |
+
+## Workspace crates
+
+Applications normally depend only on `vitreo`. Individual crates live under `crates/` for manual plugin composition (see [Custom plugins](../own-plugins/)).
+
+| Crate | Description | Platforms |
+| --- | --- | --- |
+| `vitreo` | Top-level facade re-exporting `vitreo-core` and wiring platform default plugins. | Windows, Linux |
+| `vitreo-core` | Zero-dependency core: elements, signals, layout, OS window hosts, input, and plugin traits. | Windows, Linux |
+| `vitreo-d3d11` | Direct3D 11 GPU renderer backend. | Windows |
+| `vitreo-directwrite` | DirectWrite text engine backend. | Windows |
+| `vitreo-freetype` | FreeType and Fontconfig text engine loaded dynamically from the system. | Linux |
+| `vitreo-image` | `img` element, background image loader, and decoded image cache. | Windows, Linux |
+| `vitreo-wic` | Windows Imaging Component (WIC) and Direct2D SVG image decoder. | Windows |
+| `vitreo-image-rs` | PNG, JPEG, BMP, GIF, and WebP decoder powered by the `image` crate. | Windows, Linux |
+
+Only `vitreo-image-rs` depends on external crates. Cargo records those dependencies in `Cargo.lock` on Windows as well, even though they are not compiled there.
+
+## Plugin-crate exports
+
+| API | Description |
+| --- | --- |
+| `vitreo_d3d11::backend` | Renderer constructor for `Plugins::renderer`. |
+| `vitreo_d3d11::device()` | Returns the current window's Direct3D 11 device, or `None`. |
+| `vitreo_d3d11::copy_frame(surface, texture, width, height)` | Copies a GPU texture into a `PixelSurface`. `unsafe`. |
+| `vitreo_d3d11::show_frame(surface, texture, width, height, keep)` | Displays a GPU texture without copying where supported; retains `keep` while displayed. `unsafe`. |
+| `vitreo_directwrite::engine` | Windows text engine constructor for `Plugins::text`. |
+| `vitreo_freetype::engine` | Linux text engine constructor for `Plugins::text`. |
+| `vitreo_wic::decode` | Windows image decoder (including SVG). |
+| `vitreo_image_rs::decode` | Linux image decoder (also works on Windows, without SVG). |
+| `vitreo_image::set_decoder(decode)` | Registers the active image decoder (`vitreo::run` configures this automatically). |
+| `vitreo_image::clear_decoder()` | Unregisters the active image decoder. |
+| `vitreo_image::draw(path, rect)` | Draws a cached image inside a custom `paint` implementation. |
+| `vitreo_image::draw_tinted(path, rect, tint, invert)` | Draws a cached image with monochrome tinting or color inversion. |
+| `vitreo_image::cache_bytes()` | Returns total memory used by cached decoded images in bytes. |
+
+## `Plugins` builder
+
+| API | Description |
+| --- | --- |
+| `default_plugins()` | Returns the default renderer and text engine used by `vitreo::run`. |
+| `Plugins::default()` | Empty plugin set (neither renderer nor text engine). |
+| `.renderer(f)` | Registers a renderer backend constructor. |
+| `.text(f)` | Registers a text engine constructor. |
+
+## Build prerequisites
+
+| Platform | Requirements |
+| --- | --- |
+| Windows | Rust toolchain and C++ Build Tools with the Windows SDK (Visual Studio Build Tools). |
+| Linux | Rust toolchain and a C compiler. No built-in renderer exists yet, so `vitreo::run` returns an error (see [Architecture](../parts/)). |
+
+Other platforms are unsupported.
+
+When running `cargo` inside the vitreo repository itself (for example, to run examples), pass `--target x86_64-pc-windows-msvc`, as the repository configuration defaults to a cross-compilation target.

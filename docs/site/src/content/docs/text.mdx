@@ -1,0 +1,364 @@
+---
+title: "Typography and text"
+description: "Display static and reactive text, configure font sizing, wrapping, truncation, and rich inline spans, and enable text selection and custom clipboard output."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Display static and reactive text, configure font sizing, wrapping, truncation, and rich inline spans, and enable text selection and custom clipboard output.</p>
+
+Use `label(...)` for static strings and `text(move || ...)` for reactive strings that track signals (see [Run-once execution](../run-once/)). Both support the same typography and styling methods.
+
+<div class="vitreo-pair tall">
+
+```rust
+label("Good morning").font_size(24).font_weight(600).padding(16)
+```
+
+<WindowShot src="../img/text-first.png" alt={"Large semibold heading text reading Good morning"} width={260} height={64} />
+
+</div>
+
+## Font size and weight
+
+<div class="vitreo-pair">
+
+```rust
+column([
+    label("Apple pie").font_size(22).font_weight(700),
+    label("Ready in an hour"),
+    label("Added by Eva").font_size(12).color(0xA7AEB9),
+])
+.gap(4)
+.padding(16)
+```
+
+<WindowShot src="../img/text-sizes.png" alt={"A bold title, default body line, and smaller muted caption"} width={260} height={112} />
+
+</div>
+
+- **`.font_size(px)`**: Size in pixels (defaults to `15`).
+- **`.font_weight(w)`**: Numeric CSS weight (`400` normal, `600` semibold, `700` bold). If a font lacks the exact weight, the nearest available weight is selected.
+- **No container inheritance**: Unlike `.color(...)` (see [Styling](../style/)), font size, weight, and face do not inherit. Calling `.font_size(...)` on a `column` or `row` panics at construction. Reuse typographic styles with helper functions:
+
+```rust
+fn heading(words: &str) -> Element {
+    label(words).font_size(22).font_weight(700)
+}
+```
+
+## Line wrapping and whitespace
+
+Text stays on a single line by default and clips at the container boundary. Enable wrapping with `.white_space(WhiteSpace::Normal)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let words = "Peel the apples and cut them into thin slices.";
+column([label(words), label(words).white_space(WhiteSpace::Normal)])
+    .gap(12)
+    .padding(16)
+```
+
+<WindowShot src="../img/text-wrap.png" alt={"The same sentence clipped on one line above a wrapped two-line version"} width={260} height={108} />
+
+</div>
+
+If wrapped text inside a `column` nested in a `row` still overflows, add `.flex(1)` to the `column` (see [Layout and positioning](../arrange/)).
+
+`WhiteSpace::Normal` collapses embedded newlines into spaces. To preserve explicit line breaks and indentation while still wrapping long lines, use `rich`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let poem = "Roses are red,\nviolets are blue,\n    and so is the sky.";
+rich(vec![Span::new(poem)]).padding(16)
+```
+
+<WindowShot src="../img/text-poem.png" alt={"Three lines of text preserving newlines and leading indentation"} width={260} height={92} />
+
+</div>
+
+## Single-line truncation (ellipsis)
+
+Truncate overflowing single-line text with `.text_ellipsis(true)` (trailing ellipsis) or `.text_ellipsis_at(...)` to control where the ellipsis appears:
+
+<div class="vitreo-pair">
+
+```rust
+let path = "C:/Users/ana/Documents/letters/to-rui.txt";
+column([
+    label(path).text_ellipsis(true),
+    label(path).text_ellipsis_at(Ellipsis::Start),
+    label(path).text_ellipsis_at(Ellipsis::Before(4)),
+])
+.gap(8)
+.padding(16)
+```
+
+<WindowShot src="../img/text-dots.png" alt={"A file path truncated at the end, at the start, and four characters before the end"} width={260} height={116} />
+
+</div>
+
+Ellipses render only when the text overflows. `Ellipsis::Start` preserves the trailing segment of a path, and `Ellipsis::Before(4)` keeps a fixed number of trailing characters (such as a file extension) visible.
+
+## Multi-line clamping
+
+Limit wrapped text to a fixed number of lines with `.line_clamp(n)` (`0` removes the limit):
+
+<div class="vitreo-pair tall">
+
+```rust
+let open = signal(false);
+let words = "Ana came by with a bag of apples. We made two pies, ate one, and \
+    gave the other one to Rui.";
+column([
+    reactive(move || label(words).line_clamp(if open.get() { 0 } else { 2 })),
+    text(move || if open.get() { "Less".to_string() } else { "More".to_string() })
+        .color(0x89B4FA)
+        .on_click(move || open.set(!open.get())),
+])
+.gap(8)
+.padding(16)
+```
+
+<WindowShot src="../img/text-clamp.png" alt={"A two-line clamped paragraph with a blue More toggle below it"} width={300} height={108} />
+
+</div>
+
+`.line_clamp` accepts a static value rather than a closure; wrap the label in `reactive(...)` when toggling the clamp dynamically.
+
+## Line wrapping modes
+
+Improve line breaks on wrapped text with `.text_wrap(...)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let title = "Everything you need to know about apples";
+let heading = || label(title).font_size(20).white_space(WhiteSpace::Normal);
+column([heading(), heading().text_wrap(TextWrap::Balance)])
+    .gap(12)
+    .padding(16)
+```
+
+<WindowShot src="../img/text-balance.png" alt={"A heading wrapped normally above a balanced two-line heading"} width={300} height={144} />
+
+</div>
+
+- **`TextWrap::Balance`**: Equalizes line lengths across headings and short titles.
+- **`TextWrap::Pretty`**: Prevents orphan short words on the final line of a paragraph.
+
+Both modes require wrapping to be enabled (`WhiteSpace::Normal`).
+
+## Horizontal text alignment
+
+Align text inside its own box with `.text_align(TextAlign::Center)` or `TextAlign::Right`:
+
+<div class="vitreo-pair tall">
+
+```rust
+column([
+    label("Once upon a time").stretch().text_align(TextAlign::Center),
+    label("The end").stretch().text_align(TextAlign::Right),
+])
+.padding(16)
+```
+
+<WindowShot src="../img/text-align.png" alt={"A centered line above a right-aligned line"} width={300} height={72} />
+
+</div>
+
+Because a `label` sizes to its intrinsic text width, give it `.stretch()` in a `column` (or `.flex(1)` in a `row`) so `.text_align` has room to align within. To center multiple elements or center vertically, align the parent container (see [Layout and positioning](../arrange/)).
+
+## Line height and letter spacing
+
+Adjust vertical rhythm with `.line_height(px)` and character tracking with `.letter_spacing(px)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let words = "Mix the flour with the butter, add an egg, and wait.";
+let recipe = || label(words).white_space(WhiteSpace::Normal).flex(1);
+row([recipe(), recipe().line_height(28).letter_spacing(0.5)])
+    .gap(20)
+    .padding(16)
+```
+
+<WindowShot src="../img/text-lines.png" alt={"Side-by-side paragraphs comparing default metrics with 28 px line height and 0.5 px letter spacing"} width={340} height={120} />
+
+</div>
+
+Default line height is `20` px at the default 15 px font size and scales with larger font sizes. Negative `.letter_spacing` tightens character spacing.
+
+## Fonts and text styles
+
+Switch font faces or apply italic and strikethrough styling:
+
+<div class="vitreo-pair">
+
+```rust
+column([
+    label("cargo run").font_face(Face::Mono),
+    label("Dear Ana,").font_face(Face::Named("Georgia")),
+    label("a quiet remark").italic(),
+    label("Milk").strike(),
+])
+.gap(4)
+.padding(16)
+```
+
+<WindowShot src="../img/text-fonts.png" alt={"Four lines demonstrating monospace, named serif, italic, and strikethrough text"} width={260} height={124} />
+
+</div>
+
+- **`Face::Mono`**: Uses the system monospace font, suitable for code and aligned numerals.
+- **`Face::Named("...")`**: Selects an installed font by family name, silently falling back if unavailable. Bundle custom fonts when distributing your app (see [Packaging and distribution](../shipping/)).
+- **App-wide default font**: Call `text::set_ui_font(...)` once in `app()` to set the default font for all labels, buttons, and inputs:
+
+```rust
+text::set_ui_font("Georgia");
+```
+
+- **Static flags**: `.italic()` and `.strike()` do not accept closures. To toggle them reactively, rebuild the label inside `reactive(...)` or a keyed list row (see [Tutorial: Build a to-do app](../todo-list/)).
+- **Emoji**: Emoji render as monochrome glyphs in the text's foreground color. Use an image element for full-color emoji.
+
+## Rich text and inline spans
+
+Compose mixed-style text with `rich(vec![Span::new(...), ...])` (or `rich_text(move || ...)` for reactive spans):
+
+<div class="vitreo-pair">
+
+```rust
+rich(vec![
+    Span::new("Press "),
+    Span::new("Save").weight(700).color(0xA6E3A1),
+    Span::new(" to keep your work."),
+])
+.padding(16)
+```
+
+<WindowShot src="../img/text-rich.png" alt={"A sentence containing a bold green Save span"} width={300} height={56} />
+
+</div>
+
+Each `Span` supports `.size`, `.weight`, `.color`, `.face`, `.italic()`, `.strike()`, and `.underline()` (underline is available on `Span` only). Unset span properties inherit from the outer `rich(...)` element.
+
+Spaces are not inserted automatically between spans, and line wrapping can break between adjacent spans. Keep trailing punctuation inside the preceding span so it does not wrap onto a new line alone.
+
+Style inline code or keycaps with `.chip(bg, border, radius, pad_x)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+rich(vec![
+    Span::new("Type "),
+    Span::new("cargo run").mono().chip(0x2B2E35, Some(0x5A616D), 4, 5),
+    Span::new(" and wait."),
+])
+.padding(16)
+```
+
+<WindowShot src="../img/text-chip.png" alt={"A sentence with cargo run styled as a monospace inline chip"} width={300} height={56} />
+
+</div>
+
+## Inline links
+
+Attach `.on_click(...)` to a `Span` to create clickable inline links:
+
+<div class="vitreo-pair tall">
+
+```rust
+rich(vec![
+    Span::new("It's all in "),
+    Span::new("the recipe")
+        .color(0x89B4FA)
+        .underline()
+        .on_click(|| win::open_url("https://example.com")),
+    Span::new("."),
+])
+.padding(16)
+```
+
+<WindowShot src="../img/text-link.png" alt={"A sentence containing a blue underlined inline link"} width={300} height={56} />
+
+</div>
+
+Clickable spans automatically display a hand cursor; color and underline styling are explicit. Validate untrusted URLs before passing them to `win::open_url` (see [Windows](../windows/)).
+
+:::note
+Inline span links are pointer-only and are not exposed as separate targets to <kbd>Tab</kbd> navigation or screen readers. Provide an accessible button alternative for essential actions.
+:::
+
+## Text selection
+
+Text is not selectable by default. Call `.selectable()` on a label or a container to enable click-drag selection, double-click word selection, <kbd>Ctrl</kbd>+<kbd>A</kbd>, and <kbd>Ctrl</kbd>+<kbd>C</kbd> across all contained text:
+
+<div class="vitreo-pair tall">
+
+```rust
+column([label("Milk"), label("Bread"), label("Three apples")])
+    .padding(16)
+    .selectable()
+```
+
+<WindowShot src="../img/text-select.png" alt={"Three lines of text with the first two lines highlighted in blue"} width={260} height={92} />
+
+</div>
+
+Buttons and text inputs are excluded automatically. Exclude decorative text (such as line numbers) with `.unselectable()`, and customize the highlight fill with `.selection_color(...)`.
+
+:::note
+Starting a text selection still triggers pointer press handlers. An `.on_click` handler on an enclosing card runs alongside the selection gesture.
+:::
+
+## Reading the current selection
+
+`selected_text()` returns `Option<String>` without tracking dependencies. To react to selection changes, read the `selection_changes()` signal inside your closure:
+
+<div class="vitreo-pair tall">
+
+```rust
+column([
+    label("Your order number is 4711.").selectable(),
+    text(|| {
+        selection_changes().get();
+        let picked = selected_text().unwrap_or_default();
+        format!("Selected: {picked}")
+    }),
+])
+.gap(12)
+.padding(16)
+```
+
+<WindowShot src="../img/text-selected.png" alt={"A double-clicked number reflected in the reactive status line below"} width={300} height={92} />
+
+</div>
+
+Inside a button click handler, call `selected_text()` directly—clicking a button does not clear the active selection:
+
+```rust
+button("Copy", || {
+    if let Some(words) = selected_text() {
+        win::set_clipboard_text(&words);
+    }
+})
+```
+
+## Customizing copied text
+
+Transform what <kbd>Ctrl</kbd>+<kbd>C</kbd> places on the clipboard with `.copy_as(|part| ...)`:
+
+```rust
+let list = column([label("Milk"), label("Bread"), label("Three apples")]);
+column([list.copy_as(|part| {
+    part.plain.lines().map(|line| format!("- {line}\n")).collect()
+})])
+.selectable()
+```
+
+`.copy_as` must be placed on a descendant *inside* the `.selectable()` container—calling it on the same element as `.selectable()` has no effect. To write non-plain formats such as HTML on copy, use `set_on_copy`.
+
+For in-page text search and highlighting, see [In-page search](../find/). For all text and span APIs, see [Text and inputs](../text-reference/).

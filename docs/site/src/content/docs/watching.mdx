@@ -1,0 +1,140 @@
+---
+title: "Effects and timers"
+description: "Use watch to run side effects when signal values change, and Timer to schedule delayed or repeating callbacks tied to an element's lifecycle."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Use `watch` to run side effects when signal values change, and `Timer` to schedule delayed or repeating callbacks tied to an element's lifecycle.</p>
+
+```rust
+let volume = signal(5);
+watch(move || volume.get(), |now| println!("Volume is {now}")).forever();
+```
+
+`watch` takes two closures: a tracked getter that computes the watched value, and a callback that runs with the new value whenever it changes. Setting `volume` to `6` prints `"Volume is 6"`.
+
+## Change detection
+
+A `watch` does not fire for the initial value at setup; it runs only when the getter returns a value different (`PartialEq`) from the previous run.
+
+Because the getter can compute derived expressions, you can watch specific thresholds or conditions:
+
+```rust
+let volume = signal(5);
+watch(move || volume.get() > 8, |loud| {
+    if loud {
+        println!("Mind the neighbours");
+    }
+})
+.forever();
+```
+
+Moving `volume` from `5` to `6` to `7` keeps the condition `false`, so the callback does not run. At `9`, the condition flips to `true` and the callback runs once.
+
+For large structures where equality comparison is expensive, use `watch_any`. It skips value comparison and fires whenever any signal read inside the getter is written to:
+
+```rust
+let names = signal(vec!["Ana".to_string()]);
+watch_any(move || names.with(|_| ()), || println!("The list changed")).forever();
+```
+
+## Ownership and cleanup
+
+A watch stays active only while its handle is retained. Dropping the handle immediately cancels the watch, and Rust warns if you discard the return value.
+
+Choose one of three ownership patterns:
+
+- **Element-scoped (`.watch(...)`)**: Ties the watch to an element so it is automatically cleaned up when the element is dropped. Prefer this option whenever a watch belongs to part of the UI.
+- **Manual ownership**: Store the handle in a variable or struct; the watch stops when dropped.
+- **Window lifetime (`.forever()`)**: Keeps the watch active until the window closes.
+
+```rust
+let volume = signal(5);
+column([text(move || volume.get().to_string())])
+    .watch(move || volume.get(), |now| println!("Volume is {now}"))
+```
+
+## Execution timing
+
+Watches run after event handlers finish and immediately before the next frame's UI closures execute:
+
+- **Batched writes**: Setting a signal multiple times in one handler runs the watch once with the final value.
+- **Same-frame propagation**: Signals written inside a watch take effect in the same frame, preventing intermediate UI states from rendering.
+
+```rust
+let celsius = signal(20);
+let fahrenheit = signal(68);
+watch(move || celsius.get(), move |c| fahrenheit.set(c * 9 / 5 + 32)).forever();
+```
+
+:::note
+If watches trigger each other in a cycle, vitreo stops after 32 rounds, renders the current frame, and continues on the next frame so the window never freezes.
+:::
+
+## Prefer derived reads over watches
+
+:::tip
+Avoid using `watch` to mirror one signal into another. Compute derived values inline inside UI closures instead, and reserve `watch` for external side effects such as file I/O, network requests, or audio playback.
+:::
+
+```rust
+let celsius = signal(20);
+column([
+    text(move || format!("{}°C", celsius.get())),
+    text(move || format!("{}°F", celsius.get() * 9 / 5 + 32)),
+])
+```
+
+## Timers
+
+`Timer` schedules one-shot delays (`start`) and repeating intervals (`every`):
+
+<div class="vitreo-pair">
+
+```rust
+let news = signal("Wait for it…");
+let timer = Timer::new();
+timer.start(1000, move || news.set("Now!"));
+text(move || news.get().to_string()).padding(16).keep(timer)
+```
+
+<WindowShot src="../img/watching-timer.png" alt={"Window displaying \"Now!\""} width={200} height={60} />
+
+</div>
+
+Like a watch, a `Timer` stops when its last handle is dropped. Use `.keep(...)` to tie a timer—or any other owned resource—to an element's lifetime.
+
+### Debouncing with start
+
+Calling `start` on an active timer cancels the pending timeout and restarts the countdown. This pattern works well for debouncing search input:
+
+```rust
+let query = signal(String::new());
+let pause = Timer::new();
+input("search", query, "Search")
+    .watch(move || query.get(), move |words| {
+        pause.start(300, move || println!("Searching for {words}"));
+    })
+```
+
+Each keystroke resets the 300 ms delay, so the search runs once after typing pauses.
+
+### Repeating intervals with every
+
+`every` invokes a callback at a fixed interval until you call `stop()` or drop the timer:
+
+```rust
+let seconds = signal(0);
+let clock = Timer::new();
+clock.every(1000, move || seconds.set(seconds.get() + 1));
+text(move || format!("{} seconds", seconds.get())).keep(clock)
+```
+
+For a fire-and-forget delay that never needs cancellation, use `win::after(2000, || ...)`—no handle is required.
+
+## Next steps
+
+- See where watches fit in the frame pipeline in [Update cycle](../updates/).
+- Run off-thread work and wake the UI in [Background tasks](../background-work/).

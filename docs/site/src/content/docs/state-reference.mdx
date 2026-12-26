@@ -1,0 +1,102 @@
+---
+title: "Signals and state"
+description: "API reference for reactive signals, dependency tracking scopes, keyed list builders, side-effect watchers, and timers. For conceptual background, see Signals."
+---
+
+
+<p class="vitreo-lead">API reference for reactive signals, dependency tracking scopes, keyed list builders, side-effect watchers, and timers. For conceptual background, see [Signals](../signals/).</p>
+
+## Creating signals
+
+| Constructor | Description |
+| --- | --- |
+| `signal(value)` | Creates a `Signal<T>` holding `value`. Lives for the lifetime of the program. |
+| `local(value)` | Creates a `Signal<T>` scoped to the active reactive closure (list row, `reactive`, or `.bind`), returning the same signal on subsequent runs. Outside a reactive scope, behaves identically to `signal`. |
+
+```rust
+let count = signal(0);
+let name = signal(String::from("Ana"));
+let tags = signal(vec!["red", "blue"]);
+```
+
+## Reading and writing signals
+
+`Signal<T>` is `Copy`. Tracked reads subscribe the currently executing reactive closure to future updates of that signal.
+
+| API | Description |
+| --- | --- |
+| `count.get()` | Returns a clone of the value. Tracked. Requires `Clone`. |
+| `count.with(\|v\| …)` | Borrows the value without cloning and returns the closure's result. Tracked. |
+| `count.get_untracked()` | Equivalent to `get()`, without subscribing the current scope. |
+| `count.with_untracked(\|v\| …)` | Equivalent to `with()`, without subscribing the current scope. |
+| `count.set(value)` | Replaces the value if it differs from the current one (`PartialEq`). Equal values are ignored. |
+| `count.replace(value)` | Equivalent to `set()`, returning the previous value. Requires `PartialEq` and `Clone`. |
+| `count.update(\|v\| …)` | Mutates the value in place and returns the closure's result. Always notifies subscribers, even if unchanged. |
+| `untracked(\|\| …)` | Runs a closure with dependency tracking disabled for all reads inside it. |
+
+Mutating a signal inside its own `with` closure, or accessing it at all inside its own `update` closure, panics with an "already borrowed" error.
+
+## Tracking scopes
+
+| Tracked (subscribes on read) | Untracked (does not subscribe) |
+| --- | --- |
+| `text`, `rich_text` | `app` and helper functions called during initial build |
+| Property closures, such as `.width(move \|\| …)` | Event handlers, such as `.on_click` and `.on_key` |
+| `.visible` | `.hover` closures |
+| `reactive`, `.bind` | `canvas` draw closures |
+| List items, key, and height closures, plus each row's view closure | `once` closures |
+| The read closure of `watch`, and the target closure of `animate` | The effect closure of `watch`, and timer callbacks |
+
+A tracked closure remains subscribed to every signal it has read for the lifetime of its element.
+
+## Reactive UI bindings
+
+| API | Description |
+| --- | --- |
+| `text(move \|\| …)` | Renders the `String` returned by the closure. |
+| `.visible(move \|\| …)` | Shows the element while the closure returns `true`. When hidden, takes no layout space and pauses inner reactive closures. |
+| `.shown(value)` | Visually identical to `.visible` and accepts a plain value or closure, but inner reactive closures continue running while hidden. |
+| `.bind(move \|el\| …)` | Passes the element on every tracked change to update multiple properties together. Set all controlled properties on every run. |
+| `reactive(move \|\| …)` | Rebuilds its child element from scratch on every tracked change. |
+| `once(build)` | Builds an element once outside tracking for reuse inside `reactive`. Its `local` signals live as long as the element does. |
+
+## Keyed lists
+
+All three methods apply to a `column` or `row`, replacing any existing children. Every item must produce a unique key.
+
+| Method | Description |
+| --- | --- |
+| `.each(items, key, view)` | Builds one row per item. Rebuilds rows for changed items and preserves rows for moved items. |
+| `.each_item(items, key, view)` | Like `.each`, passing an `Item` handle to `view`. Item changes re-run only closures that read the `Item`. |
+| `.each_lazy(items, key, height, view)` | Virtualized list for long columns; builds only rows near the visible viewport. `height` provides an estimated row height in pixels. |
+
+`Item` provides `get`, `with`, `get_untracked`, and `with_untracked`. It is `Clone` (not `Copy`) and read-only; mutate the backing list signal to update items.
+
+## Watchers and side effects
+
+| API | Description |
+| --- | --- |
+| `watch(read, run)` | Calls `run` with the new value whenever `read`'s output changes (does not run for the initial value). Returns a `Watch` handle that stops when dropped. |
+| `watch_any(read, run)` | Calls `run` after any change to a signal read inside `read`, without comparing values. |
+| `.forever()` | On `Watch`: keeps the watcher active permanently, or until its window closes. |
+| `.watch(read, run)` | On `Element`: attaches a `watch` tied to the element's lifetime. |
+| `.watch_any(read, run)` | On `Element`: attaches a `watch_any` tied to the element's lifetime. |
+| `.keep(thing)` | Retains any value (such as a `Watch` or `Timer`) for the lifetime of the element. |
+| `settle()` | Flushes pending watchers immediately instead of waiting for the next frame. |
+
+## Timers
+
+A `Timer` stops when its last clone is dropped; clones reference the same underlying timer.
+
+| API | Description |
+| --- | --- |
+| `Timer::new()` | Creates an idle timer. |
+| `timer.start(ms, f)` | Runs `f` once after `ms` milliseconds, cancelling any pending wait. |
+| `timer.every(ms, f)` | Runs `f` repeatedly every `ms` milliseconds. |
+| `timer.stop()` | Stops the timer. |
+| `timer.running()` | Returns whether the timer is currently scheduled. |
+| `win::after(ms, f)` | Schedules a one-shot callback `f` after `ms` milliseconds (cannot be cancelled). |
+| `win::every(ms, f)` | Schedules a repeating callback `f` every `ms` milliseconds and returns a timer ID. |
+| `win::stop(id)` | Stops the repeating timer identified by `id` from `win::every`. |
+
+Start timers inside `app` or an event handler; timers started before `vitreo::run` have no window and never fire.

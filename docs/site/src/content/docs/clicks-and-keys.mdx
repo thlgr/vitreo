@@ -1,0 +1,430 @@
+---
+title: "Pointer and keyboard events"
+description: "Handle pointer clicks, hover, wheel, drag, and context menus, and wire up focused element keys, window-wide shortcuts, modifier state, and Tab focus navigation."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Handle pointer clicks, hover, wheel, drag, and context menus, and wire up focused element keys, window-wide shortcuts, modifier state, and Tab focus navigation.</p>
+
+Any element—not only `button`—can handle pointer and keyboard events by attaching event handler methods:
+
+<div class="vitreo-pair">
+
+```rust
+let pokes = signal(0);
+text(move || format!("Poked {} times", pokes.get()))
+    .padding(16)
+    .on_click(move || pokes.set(pokes.get() + 1))
+```
+
+<WindowShot src="../img/clicks-and-keys-poke.png" alt={"A clickable text element reading Poked 3 times"} width={220} height={60} />
+
+</div>
+
+- **Automatic pointer cursor**: Elements with `.on_click` display a hand cursor on hover.
+- **Press timing**: `.on_click` fires immediately on pointer press, not on release.
+- **Single handler slot**: Each element holds one `.on_click` handler; calling `.on_click` again replaces any previous handler (including the callback passed to `button(...)`).
+
+## Hover events
+
+For visual-only hover changes, use `.background_hover(...)` or `.hover(...)` (see [Styling](../style/)). To run logic when the pointer enters or leaves an element, attach `.on_hover(|hovered| ...)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let over = signal(false);
+column([
+    button("Empty the bin", || {}).on_hover(move |here| over.set(here)),
+    label("There's no way back").color(0xA7AEB9).visible(move || over.get()),
+])
+.gap(8)
+.padding(16)
+```
+
+<WindowShot src="../img/clicks-and-keys-hover.png" alt={"A hovered button displaying a warning label underneath"} width={260} height={96} />
+
+</div>
+
+`.on_hover` also fires when layout or scrolling moves different elements underneath a stationary pointer.
+
+## Double-clicks and multi-clicks
+
+Check `click_count()` inside `.on_click` to detect double-clicks (`2`) or multi-clicks:
+
+<div class="vitreo-pair tall">
+
+```rust
+let open = signal(false);
+text(move || if open.get() { "It's open" } else { "Double-click me" }.to_string())
+    .padding(16)
+    .on_click(move || if click_count() == 2 { open.set(true) })
+```
+
+<WindowShot src="../img/clicks-and-keys-double.png" alt={"A text element updated to It's open after a double-click"} width={220} height={60} />
+
+</div>
+
+Because vitreo fires `.on_click` on press without delaying for a potential second click, your handler runs for both the first and second clicks. Design single-click actions (such as selection) to compose cleanly with double-click actions (such as opening).
+
+## Context menus (right-click)
+
+Listen for right-clicks (and keyboard context-menu triggers) with `.on_context_menu(|x, y| ...)`, which provides window-space coordinates:
+
+<div class="vitreo-pair tall">
+
+```rust
+let menu = signal(String::from("Right-click me"));
+column([text(move || menu.get())
+    .padding(12)
+    .radius(8)
+    .background(0x2B2E35)
+    .on_context_menu(move |x, y| menu.set(format!("Open a menu at {x}, {y}")))])
+.padding(16)
+```
+
+<WindowShot src="../img/clicks-and-keys-right.png" alt={"A box displaying the right-click coordinates 90, 40"} width={280} height={80} />
+
+</div>
+
+To open a popup menu at those coordinates, see [Menus, popups, and dialogs](../popups/).
+
+## Mouse wheel events
+
+Intercept vertical wheel events on a `row` or `column` before scrolling occurs with `.on_wheel(|delta_px| -> bool)`:
+
+```rust
+let size = signal(16);
+column([label("Hold Ctrl and turn the wheel").font_size(move || size.get())])
+    .on_wheel(move |down| {
+        if !win::ctrl_down() {
+            return false;
+        }
+        size.set((size.get() - down.signum() * 2).clamp(8, 72));
+        true
+    })
+```
+
+The argument is the vertical scroll delta in pixels (negative when scrolling up). Return `true` to consume the event and prevent scrolling; return `false` to let it propagate to scrollable containers. For horizontal wheel events (or <kbd>Shift</kbd>+wheel), use `.on_wheel_x`.
+
+## Middle and auxiliary mouse buttons
+
+Handle middle-click and mouse thumb buttons with `.on_aux_click(|button| -> bool)`:
+
+```rust
+let open = signal(true);
+label("notes.txt")
+    .on_aux_click(move |pressed| {
+        if pressed == AuxButton::Middle {
+            open.set(false);
+        }
+        pressed == AuxButton::Middle
+    })
+    .visible(move || open.get())
+```
+
+Unlike `.on_click`, `.on_aux_click` fires on button release when the pointer is still over the same element. Return `true` to consume the event or `false` to propagate to ancestors.
+
+## Dragging elements
+
+Track continuous pointer drags with `.on_drag(|dx, dy| ...)`, which receives per-event deltas in pixels and continues firing even after the pointer leaves the element or window:
+
+<div class="vitreo-pair tall">
+
+```rust
+let at = signal((16, 16));
+let note = label("Buy milk")
+    .at(move || at.get().0, move || at.get().1)
+    .padding(12)
+    .radius(8)
+    .background(0xF9E2AF)
+    .color(0x11111B)
+    .on_drag(move |dx, dy| at.update(|p| *p = (p.0 + dx, p.1 + dy)));
+column([note])
+```
+
+<WindowShot src="../img/clicks-and-keys-drag.png" alt={"A yellow sticky note dragged away from its initial position"} width={300} height={130} />
+
+</div>
+
+When dragging a clamped control such as a split-pane divider, accumulating deltas causes drift once the pointer moves past the clamp limit. Read the absolute window-space pointer position from `pointer()` instead (returns `None` when outside the window):
+
+<div class="vitreo-pair tall">
+
+```rust
+let width = signal(140);
+let bar = column([])
+    .width(6)
+    .stretch()
+    .background(0x3A3F48)
+    .cursor(Cursor::EwResize)
+    .on_drag(move |_, _| {
+        if let Some((x, _)) = pointer() {
+            width.set(x.clamp(80, 240));
+        }
+    });
+row([
+    label("Files").padding(12).width(move || width.get()),
+    bar,
+    label("Notes").padding(12),
+])
+```
+
+<WindowShot src="../img/clicks-and-keys-split.png" alt={"A resizable split view with Files and Notes separated by a draggable divider"} width={320} height={100} />
+
+</div>
+
+For drag-and-drop between elements or dropping desktop files, see [Drag, drop, and clipboard](../drag-and-drop/).
+
+## Press-and-hold interactions
+
+Pair `.on_pointer_down`, a no-op `.on_drag`, and `.on_drag_end` to detect when a button is held down and released anywhere:
+
+<div class="vitreo-pair tall">
+
+```rust
+let talking = signal(false);
+column([label("Hold to talk")
+    .padding(12)
+    .radius(8)
+    .color(0x11111B)
+    .background(move || if talking.get() { 0xF38BA8 } else { 0xA7AEB9 })
+    .on_pointer_down(move || talking.set(true))
+    .on_drag(|_, _| {})
+    .on_drag_end(move || talking.set(false))])
+.padding(16)
+```
+
+<WindowShot src="../img/clicks-and-keys-hold.png" alt={"A red active Hold to talk button while pressed"} width={200} height={76} />
+
+</div>
+
+The empty `.on_drag(|_, _| {})` is required so vitreo initiates pointer capture and delivers `.on_drag_end` on release.
+
+## Tracking pointer coordinates
+
+Receive element-local coordinates `(x, y)` relative to the element's top-left corner with `.on_pointer_move`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let at = signal((0, 0));
+column([text(move || format!("{} across, {} down", at.get().0, at.get().1))
+    .padding(20)
+    .radius(8)
+    .background(0x2B2E35)
+    .on_pointer_move(move |x, y| at.set((x, y)))])
+.padding(16)
+```
+
+<WindowShot src="../img/clicks-and-keys-where.png" alt={"A dark box displaying local pointer coordinates 114 across, 40 down"} width={240} height={92} />
+
+</div>
+
+`.on_pointer_move` does not fire while a drag is active.
+
+## Custom cursors
+
+Set the pointer shape on hover with `.cursor(Cursor::...)` (such as `Cursor::EwResize` in the split-pane example above) or `.pointer()` as shorthand for the hand cursor. See [Keys, cursors, and roles](../keys-reference/) for all `Cursor` variants.
+
+## Detecting outside clicks
+
+Run a callback when the user clicks anywhere outside a visible element with `.on_click_outside(...)`:
+
+<div class="vitreo-pair">
+
+```rust
+let open = signal(false);
+column([
+    button("Sort by", move || open.set(true)),
+    column([label("Name"), label("Date")])
+        .gap(8)
+        .padding(12)
+        .radius(8)
+        .background(0x2B2E35)
+        .on_click_outside(move || open.set(false))
+        .visible(move || open.get()),
+])
+.gap(8)
+.padding(16)
+```
+
+<WindowShot src="../img/clicks-and-keys-outside.png" alt={"A Sort by button with a dropdown panel open below it"} width={260} height={146} />
+
+</div>
+
+`.on_click_outside` only runs while its element is visible and does not consume the click—whatever the user clicked still receives its own event.
+
+## Controlling hit-testing and propagation
+
+Only the innermost element with `.on_click` receives a click; ancestor `.on_click` handlers do not fire. Adjust event routing with these modifiers:
+
+| Goal | Modifier |
+| --- | --- |
+| Observe every press inside a container, including clicks on child buttons | `.on_pointer_down(...)` on the container |
+| Block clicks from reaching elements behind a panel | `.on_pointer_down(\|\| {})` on the panel |
+| Make an element transparent to pointer hit-testing | `.pointer_events(false)` on the element |
+
+`.pointer_events(...)` also accepts a reactive closure for disabling pointer interaction on controls:
+
+<div class="vitreo-pair">
+
+```rust
+let ready = signal(false);
+column([button("Send", || println!("Sent"))
+    .pointer_events(move || ready.get())
+    .opacity(move || if ready.get() { 1.0 } else { 0.4 })])
+.padding(16)
+```
+
+<WindowShot src="../img/clicks-and-keys-off.png" alt={"A faded Send button with pointer events disabled"} width={200} height={76} />
+
+</div>
+
+`.pointer_events(false)` blocks mouse input only; check `ready.get()` inside the callback if the button is also keyboard-focusable. For the full dispatch order, see [Event propagation](../events/).
+
+## Focused element keyboard events
+
+Key events route to the currently focused element. Text inputs are focusable automatically; make any other element focusable by assigning a unique key with `.focusable(key)` and attaching `.on_key(|key, ctrl, shift| -> bool)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let at = signal(0);
+text(move || format!("Colour: {}", ["Red", "Green", "Blue"][at.get()]))
+    .padding(16)
+    .focusable("colour")
+    .on_key(move |pressed, _ctrl, _shift| match pressed {
+        key::UP => { at.set(at.get().saturating_sub(1)); true }
+        key::DOWN => { at.set((at.get() + 1).min(2)); true }
+        _ => false,
+    })
+```
+
+<WindowShot src="../img/clicks-and-keys-key.png" alt={"A focusable selector reading Colour: Blue after two Down arrow presses"} width={220} height={60} />
+
+</div>
+
+Return `true` when you handle a key so it stops propagating and does not type a character; return `false` for unhandled keys. When `.on_key` is attached to a text `input`, the input processes its own editing keys (including arrows) first and forwards unhandled keys to your handler. See [Keys, cursors, and roles](../keys-reference/) for all `key::*` constants.
+
+## Window-wide keyboard events
+
+Listen for keys regardless of focus while an element is visible with `.on_window_key(|key| -> bool)`:
+
+```rust
+let open = signal(true);
+label("Press Esc to close me")
+    .on_window_key(move |pressed| {
+        if pressed == key::ESCAPE {
+            open.set(false);
+        }
+        pressed == key::ESCAPE
+    })
+    .visible(move || open.get())
+```
+
+:::caution
+Always place `.on_window_key(...)` **before** `.visible(...)`. Placing it after `.visible(...)` prevents an open [dialog](../popups/) from receiving <kbd>Esc</kbd>.
+:::
+
+## Keyboard shortcuts
+
+Combine `.on_window_key` on the root element with modifier queries (`win::ctrl_down()`, `win::shift_down()`, `win::alt_down()`, `win::super_down()`) and `win::key_repeat()`:
+
+```rust
+let saves = signal(0);
+text(move || format!("Saved {} times", saves.get())).on_window_key(move |pressed| {
+    let save = pressed == key::S && win::ctrl_down();
+    if save && !win::key_repeat() {
+        saves.set(saves.get() + 1);
+    }
+    save
+})
+```
+
+:::tip
+On international keyboard layouts, <kbd>AltGr</kbd> is reported as <kbd>Ctrl</kbd>+<kbd>Alt</kbd> (for example, <kbd>AltGr</kbd>+<kbd>E</kbd> types `€` on German keyboards). Guard <kbd>Ctrl</kbd> shortcuts with `!win::alt_down()` so they do not intercept <kbd>AltGr</kbd> characters.
+:::
+
+## Single-key shortcuts and text input guards
+
+Because `.on_window_key` runs before focused text inputs, guard bare-key shortcuts with `!element::typing()`. Use `win::key_char(key, shift)` for layout-dependent punctuation such as `/`:
+
+```rust
+let search = signal(String::new());
+input("search", search, "Press / to search").on_window_key(|pressed| {
+    let slash = win::key_char(pressed, win::shift_down()) == Some('/');
+    let start = slash && !element::typing();
+    if start {
+        element::focus("search");
+    }
+    start
+})
+```
+
+## Reactive modifier and key state
+
+`win::ctrl_down()` reads modifier state imperatively. To bind UI text or styles reactively to held modifier keys, read the `win::modifiers()` signal:
+
+```rust
+let held = win::modifiers();
+text(move || {
+    let hint = if held.get().shift { "Click to add one more" } else { "Click to pick one" };
+    hint.to_string()
+})
+```
+
+For push-to-talk or other key-down/key-up state across the window, register global callbacks with `engine::set_global_key` and `engine::set_global_key_up`:
+
+```rust
+let talking = signal(false);
+engine::set_global_key(move |pressed| {
+    if pressed == key::F6 { talking.set(true) }
+    pressed == key::F6
+});
+engine::set_global_key_up(move |pressed| {
+    if pressed == key::F6 { talking.set(false) }
+    pressed == key::F6
+});
+text(move || if talking.get() { "Talking" } else { "Hold F6 to talk" }.to_string())
+```
+
+Each window holds one global key-down and one global key-up handler (calling the setter again replaces it). If the window loses focus while a key is held, no key-up event arrives—watch `win::focused()` to reset held state.
+
+## Keyboard focus and Tab navigation
+
+Enable <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> focus traversal once per window with `element::set_tab_focus(true)`. Focus visits all text inputs and `.focusable(key)` elements; <kbd>Enter</kbd> and <kbd>Space</kbd> activate focused buttons:
+
+<div class="vitreo-pair tall">
+
+```rust
+element::set_tab_focus(true);
+let ring = element::focus_ring();
+let choice = |name: &'static str| {
+    let color = move || if ring.get().as_deref() == Some(name) { 0x89B4FA } else { 0x3A3F48 };
+    button(name, move || println!("{name}")).focusable(name).border(2, color)
+};
+row([choice("Save"), choice("Cancel"), choice("Help")]).gap(8).padding(16)
+```
+
+<WindowShot src="../img/clicks-and-keys-tab.png" alt={"Three buttons with a blue focus ring around the middle Cancel button"} width={300} height={70} />
+
+</div>
+
+- **Unique focus keys**: Every `.focusable(key)` and `input(key, ...)` name must be unique within the window.
+- **Focus ring signal**: `element::focus_ring()` returns the focused element's key during keyboard navigation and `None` during pointer interaction, letting you render keyboard-only focus indicators.
+- **Programmatic focus**: Call `element::focus(key)`, `element::blur()`, or `element::focus_next(backwards)` to move focus from code.
+
+Attach `.on_key` to a parent container to implement roving arrow-key navigation across focusable children (unfocused containers receive keys that their focused children do not consume):
+
+```rust
+row([choice("Save"), choice("Cancel"), choice("Help")])
+    .on_key(|pressed, _ctrl, _shift| match pressed {
+        key::RIGHT => element::focus_next(false),
+        key::LEFT => element::focus_next(true),
+        _ => false,
+    })
+```
+
+For screen reader roles and keyboard accessibility patterns, see [Accessibility](../accessibility/). For every event handler signature and dispatch rule, see [Events and focus](../events-reference/).

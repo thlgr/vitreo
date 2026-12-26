@@ -1,0 +1,81 @@
+---
+title: "Glossary"
+description: "Concise definitions of core terminology used across the vitreo documentation and API."
+---
+
+
+<p class="vitreo-lead">Concise definitions of core terminology used across the vitreo documentation and API.</p>
+
+## A–D
+
+| Term | Definition |
+| --- | --- |
+| App function | The root closure passed to `vitreo::run` that builds the initial element tree and executes once (see [Run-once execution](../run-once/)). |
+| Caret | The vertical text insertion cursor inside an `input` element. |
+| Clip | Restricting rendering and hit-testing to the bounds of an enclosing box. |
+| Closure | An inline Rust function value (e.g., `\|\| count.get()`); `move` transfers ownership of captured variables. |
+| Column | A vertical layout container (`column`) that stacks children from top to bottom. |
+| Companion window | An always-on-top helper window omitted from the taskbar that does not keep the application alive on its own. |
+| Crate | A Rust compilation unit / package. |
+| Damage | The set of dirty screen rectangles that must be repainted after a state change. |
+| Decoder | A plugin function that converts encoded image bytes into premultiplied pixel buffers. |
+| Drag source | An element configured with `.drag_source` that initiates an internal drag-and-drop operation. |
+
+## E–K
+
+| Term | Definition |
+| --- | --- |
+| Easing | A timing curve controlling acceleration and deceleration during an animation. |
+| Element | A node in the retained UI tree (container, text, control, image, or custom leaf). |
+| Ellipsis | The `…` indicator appended when text is truncated to fit available space. |
+| Feature | An optional Cargo compilation flag configured in `Cargo.toml`. |
+| Flex | Proportional allocation of remaining space along a container's main axis (e.g., `.flex(1)`). |
+| Focus | Keyboard input ownership; the focused element receives key events. |
+| Follow (track) | Automatic dependency subscription: a reactive closure re-runs whenever any signal it read changes. |
+| Font face | The font family variant (`Face`) used to render text. |
+| Frame | A single update, layout, paint, and present cycle producing an image on screen. |
+| Gap | Uniform spacing inserted between adjacent children of a `row` or `column`. |
+| Handler | A callback closure invoked in response to an event such as a click or key press. |
+| Hover | Pointer state when the cursor is positioned over an element without pressing. |
+| Inherit | Propagation of a style value (such as foreground `.color`) from parent to descendant elements. |
+| Item | A read-only reactive handle passed to `.each_item` row closures to read an individual list entry. |
+| Key (list) | A unique identifier distinguishing list rows across reorders and updates (see [Lists and keys](../keys/)). |
+| Key (element) | A unique string identifier assigned to an `input` or `.focusable` element for focus management. |
+
+## L–R
+
+| Term | Definition |
+| --- | --- |
+| Layout | The pass that computes the size and window-space position of every visible element. |
+| Lazy list | A virtualized list (`.each_lazy`) that constructs only rows near the visible viewport. |
+| Leaf | A terminal element with no children (such as `label` or `input`), or the `Leaf` trait for [Custom elements](../own-elements/). |
+| Local | A signal created with `local()` that persists across rebuilds of its owning row or `reactive` scope (see [Local row state](../local-state/)). |
+| Margin | Outer spacing around an element's border box. |
+| Modal | A dialog container (`.modal(true)`) that traps focus and window shortcuts until dismissed. |
+| Natural size | An element's intrinsic dimensions when unconstrained by explicit width or height. |
+| Padding | Inner spacing between an element's box edges and its content. |
+| Panic | An unrecoverable Rust runtime error that unwinds or aborts unless caught by a boundary such as `guarded`. |
+| Plugin | A swappable subsystem implementing vitreo's renderer, text engine, or image decoder contracts. |
+| Popover | A top-layer overlay anchored to a target `Rect` (such as a dropdown menu). |
+| Property | A configurable layout or visual attribute on an element, accepting either a static value or a reactive closure. |
+| px | Logical pixel, the base unit for all layout dimensions. |
+| Radius | Corner rounding radius in pixels. |
+| Reactive | Automatically re-evaluated when tracked signals change (e.g., `reactive`, `text`, or property closures). |
+| Renderer | The graphics backend responsible for executing `Pass` draw commands and presenting frames. |
+| Role | A semantic `Role` value exposed to assistive technologies such as screen readers. |
+| Row | A horizontal layout container (`row`) placing children side by side, or a single entry in a keyed list. |
+
+## S–Z
+
+| Term | Definition |
+| --- | --- |
+| Screen reader | Assistive software that reads UI structure and announcements aloud. |
+| Signal | A `Copy` reactive container that tracks readers and notifies them on change (see [Signals](../signals/)). |
+| Snapshot | A static value evaluated once at construction time that does not update when signals change. |
+| State | Mutable application data (text, counters, open flags) stored in signals. |
+| Thread | A background OS thread used to offload blocking or CPU-intensive work from the UI loop. |
+| Top layer | A stacking layer rendered above the entire window for popovers, tooltips, and dialogs. |
+| Transform | A paint-only translation or scale that alters visual appearance without changing layout or hit-testing. |
+| Watch | A side-effect observer (`watch`) that executes a callback when a tracked value changes (see [Effects and timers](../watching/)). |
+| Widget | A custom element implementing the `Widget` trait for direct painting and placement. |
+| z-index | Integer stacking order among siblings of the same container; higher values paint on top. |

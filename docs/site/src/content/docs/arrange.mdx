@@ -1,0 +1,398 @@
+---
+title: "Layout and positioning"
+description: "Arrange elements with row and column containers, control spacing and alignment, manage flexible sizing, and position overlays with absolute coordinates and z_index."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Arrange elements with `row` and `column` containers, control spacing and alignment, manage flexible sizing, and position overlays with absolute coordinates and `z_index`.</p>
+
+Vitreo uses two primary layout containers: `row` arranges children horizontally, and `column` stacks them vertically.
+
+<div class="vitreo-pair tall">
+
+```rust
+row([button("Save", || {}), button("Cancel", || {})]).padding(16).gap(8)
+```
+
+<WindowShot src="../img/arrange-row.png" alt={"Two buttons placed side by side inside a padded row"} width={200} height={68} />
+
+</div>
+
+Nest `row` and `column` containers to compose arbitrary layouts. For the underlying measurement and sizing algorithm, see [Layout model](../layout/).
+
+## Spacing: gap, padding, and margin
+
+<div class="vitreo-pair tall">
+
+```rust
+let bill = column([
+    label("Milk  2"),
+    label("Bread  3"),
+    label("Together  5").margin_top(12),
+]);
+column([bill.gap(4).padding(12).radius(8).background(0x2B2E35)]).padding(16)
+```
+
+<WindowShot src="../img/arrange-space.png" alt={"A dark card containing three lines, with extra top margin above the final total line"} width={220} height={136} />
+
+</div>
+
+Three properties control spacing around and between elements:
+
+- **`.gap(px)`**: Inserts uniform space strictly between adjacent children of a container.
+- **`.padding(px)`**: Adds interior space between a container's border and its children; the container's background extends through its padding. Directional variants include `.padding_x(px)`, `.padding_y(px)`, and per-side methods such as `.padding_top(px)`.
+- **`.margin_top(px)`**: Adds exterior space to a single side of an element, stacking on top of any container `.gap`. Margins are always specified per side—there is no shorthand `.margin(px)`.
+
+## Distributing space across a row
+
+Use `.justify_between()` to push the first and last children to opposite edges of a row, and `.items_center()` to vertically align children of differing heights:
+
+<div class="vitreo-pair">
+
+```rust
+row([label("Notes"), button("New", || {})])
+    .justify_between()
+    .items_center()
+    .padding(16)
+```
+
+<WindowShot src="../img/arrange-between.png" alt={"A header row with Notes aligned left and a New button aligned right"} width={320} height={68} />
+
+</div>
+
+With three or more children, `.justify_between()` distributes space evenly between every child. To group multiple controls on one side, insert an empty flexible spacer (`column([]).flex(1)`):
+
+<div class="vitreo-pair">
+
+```rust
+row([
+    label("Notes"),
+    column([]).flex(1),
+    button("Find", || {}),
+    button("New", || {}),
+])
+.items_center()
+.gap(8)
+.padding(16)
+```
+
+<WindowShot src="../img/arrange-spring.png" alt={"A header row with Notes on the left and Find and New buttons grouped on the right"} width={320} height={68} />
+
+</div>
+
+:::note
+Both `.justify_between()` and `.flex(1)` spacers require the row to have available main-axis width. The root element and any `row` inside a `column` automatically stretch to full width, whereas a `row` nested inside another `row` shrinks to its content unless given `.flex(1)` or an explicit `.width(...)`.
+:::
+
+## Centering elements
+
+Combine `.items_center()` and `.justify_center()` to center content along both axes:
+
+<div class="vitreo-pair tall">
+
+```rust
+column([label("Nothing here yet")]).items_center().justify_center()
+```
+
+<WindowShot src="../img/arrange-middle.png" alt={"A centered label in the middle of the window"} width={260} height={110} />
+
+</div>
+
+Axis alignment follows standard Flexbox rules: `justify_*` aligns along the container's main axis (vertical for `column`, horizontal for `row`), and `items_*` aligns along the cross axis.
+
+Because a `row` inside a `column` stretches to the full width of the `column`, setting `.items_center()` on the parent `column` does not center the row's own children. Set `.justify_center()` directly on the inner `row` instead:
+
+<div class="vitreo-pair tall">
+
+```rust
+column([
+    label("Delete the note?"),
+    row([button("Yes", || {}), button("No", || {})]).gap(8).justify_center(),
+])
+.items_center()
+.gap(12)
+.padding(16)
+```
+
+<WindowShot src="../img/arrange-question.png" alt={"A centered prompt above centered Yes and No buttons"} width={260} height={100} />
+
+</div>
+
+Vertical centering in a `column` also requires the column to be taller than its content. The root element fills the window height automatically; nested columns need `.height(...)` or `.flex(1)`.
+
+## Stretching to fill the cross axis
+
+In a `column`, containers (`row`, `column`), text inputs, and sliders stretch to fill the available width by default. Other elements, such as `button` and `label`, size to their intrinsic content unless you call `.stretch()`:
+
+<div class="vitreo-pair">
+
+```rust
+column([
+    button("Log in", || {}).stretch(),
+    button("Forgot it?", || {}),
+])
+.gap(8)
+.padding(16)
+```
+
+<WindowShot src="../img/arrange-stretch.png" alt={"A full-width stretched Log in button above a content-sized Forgot it? button"} width={240} height={112} />
+
+</div>
+
+## Sidebar and split layouts
+
+Pair a fixed-width sidebar with a `.flex(1)` content region so the main area absorbs window resizes:
+
+<div class="vitreo-pair tall">
+
+```rust
+let names = column([label("Ana"), label("Rui"), label("Eva")]).gap(8).padding(12);
+let chat = column([label("Hi, are you there?")]).padding(12);
+row([
+    names.width(100).stretch().background(0x2B2E35),
+    chat.flex(1).stretch(),
+])
+```
+
+<WindowShot src="../img/arrange-panel.png" alt={"A fixed-width dark sidebar on the left beside a flexible main content area"} width={340} height={130} />
+
+</div>
+
+In a `row`, `.stretch()` expands children to the full height of the row. Without `.stretch()`, both `names` and `chat` would shrink vertically to fit their text, cutting off the sidebar background and preventing scrollable descendants inside `chat` from receiving a bounded height.
+
+## Equal-width columns
+
+Assign `.flex(1)` to multiple siblings in a `row` to divide available space equally regardless of content length. Higher flex weights receive proportionally larger shares (for example, `.flex(2)` receives twice the space of `.flex(1)`):
+
+<div class="vitreo-pair tall">
+
+```rust
+let card = |name: &str, n: i32| {
+    column([label(n.to_string()).font_size(24), label(name)])
+        .flex(1)
+        .padding(12)
+        .radius(8)
+        .background(0x2B2E35)
+};
+row([card("Open", 3), card("Waiting", 12), card("Done", 48)]).gap(8).padding(16)
+```
+
+<WindowShot src="../img/arrange-equal.png" alt={"Three equal-width metric cards in a row"} width={320} height={108} />
+
+</div>
+
+## Aligning columns across rows
+
+Vitreo does not include a separate CSS Grid container. To align fields vertically across stacked rows, give the leading label column a consistent `.width(...)` and let the value take `.flex(1)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let line = |name: &str, what: &str| {
+    row([label(name).width(70).color(0xA7AEB9), label(what).flex(1)])
+};
+column([line("From", "Ana"), line("To", "Rui and Eva"), line("Subject", "Sunday")])
+    .gap(8)
+    .padding(16)
+```
+
+<WindowShot src="../img/arrange-lines.png" alt={"Three key-value rows with aligned left labels and right values"} width={260} height={108} />
+
+</div>
+
+## Scrollable middle regions
+
+To pin a header and footer while scrolling only the middle section, give the middle container `.flex(1)` and `.scrollable(signal(0))`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let lines = (1..=30).map(|n| label(format!("Message {n}")));
+column([
+    label("Ana").padding(12).stretch().background(0x2B2E35),
+    column(lines).padding(12).gap(8).flex(1).scrollable(signal(0)),
+    label("Write something").padding(12).stretch().background(0x2B2E35),
+])
+```
+
+<WindowShot src="../img/arrange-bars.png" alt={"A fixed header and footer framing a scrollable middle message list"} width={260} height={200} />
+
+</div>
+
+:::tip
+If a `.scrollable(...)` container fails to scroll, check for a missing `.flex(1)` or `.height(...)`. Without a height constraint, the container expands to fit all its children and pushes the footer off-screen.
+:::
+
+For details on controlling the scroll signal and virtualized lists, see [Lists and scrolling](../lists/).
+
+## Wrapping rows
+
+Call `.flex_wrap()` on a `row` so children flow onto additional lines when they exceed the available width. The container's `.gap(...)` applies both horizontally between items and vertically between wrapped lines:
+
+<div class="vitreo-pair tall">
+
+```rust
+let tags = ["Fruit", "Bread", "Cheese", "Coffee", "Something sweet"];
+row(tags.map(|tag| label(tag).padding(6).radius(8).background(0x2B2E35)))
+    .flex_wrap()
+    .gap(6)
+    .padding(16)
+```
+
+<WindowShot src="../img/arrange-wrap.png" alt={"Five tags wrapping across three lines"} width={220} height={140} />
+
+</div>
+
+Combine `.flex_wrap()` with `.flex(1)` and `.min_width(...)` on children to create responsive card grids that fill each line from edge to edge:
+
+<div class="vitreo-pair tall">
+
+```rust
+let card = |name| label(name).padding(12).radius(8).background(0x2B2E35).flex(1).min_width(90);
+row(["Ana", "Rui", "Eva", "Leo", "Mia"].map(card)).flex_wrap().gap(8).padding(16)
+```
+
+<WindowShot src="../img/arrange-cards.png" alt={"Five cards filling two wrapped rows evenly"} width={340} height={128} />
+
+</div>
+
+Each line fits as many items as the `.min_width` allows and divides the remaining horizontal space among them.
+
+## Wrapping text inside flex rows
+
+Text stays on a single line by default until you set `.white_space(WhiteSpace::Normal)`. Inside a `row`, a child `column` containing wrapped text also needs `.flex(1)` to constrain its width:
+
+<div class="vitreo-pair tall">
+
+```rust
+let said = label("I'm bringing bread, cheese and something sweet.")
+    .white_space(WhiteSpace::Normal);
+row([
+    img("mountains.png").size(48).object_fit(ImageFit::Cover).radius(24),
+    column([label("Ana"), said]).flex(1),
+])
+.gap(12)
+.padding(16)
+```
+
+<WindowShot src="../img/arrange-text.png" alt={"A circular avatar next to a name and a two-line wrapped message"} width={300} height={92} />
+
+</div>
+
+Without `.flex(1)`, a `column` inside a `row` expands to the unconstrained single-line width of its longest text child, overflowing the window instead of wrapping.
+
+## Size constraints
+
+Use `.max_width(...)` and `.min_width(...)` (and their height equivalents) to bound flexible elements:
+
+<div class="vitreo-pair tall">
+
+```rust
+let words = "Lines are easier to read when they don't go on forever.";
+let letter = column([label(words).white_space(WhiteSpace::Normal)])
+    .max_width(240)
+    .padding(16)
+    .radius(8)
+    .background(0x2B2E35);
+column([letter]).items_center().padding(16)
+```
+
+<WindowShot src="../img/arrange-max.png" alt={"A centered card capped at 240 pixels wide"} width={400} height={104} />
+
+</div>
+
+| Constraint | Methods |
+| --- | --- |
+| Fixed size | `.width(200)`, `.height(40)`, `.size(24)` (sets both) |
+| Minimum size | `.min_width(80)`, `.min_height(40)` |
+| Maximum size | `.max_width(600)`, `.max_height(300)` |
+
+All dimensions use border-box sizing: padding is included inside the declared width and height. A 200 px box with 20 px padding leaves 160 px for its content.
+
+## Absolute positioning
+
+Pin an element relative to its parent container's edges with `.abs_left`, `.abs_top`, `.abs_right`, `.abs_bottom`, or `.at(x, y)` (shorthand for `.abs_left(x).abs_top(y)`):
+
+<div class="vitreo-pair tall">
+
+```rust
+column([
+    label("Water the plants"),
+    label("Call Rui"),
+    button("+", || {}).size(40).radius(20).abs_right(16).abs_bottom(16),
+])
+.gap(8)
+.padding(16)
+```
+
+<WindowShot src="../img/arrange-float.png" alt={"Two list items with a circular floating action button pinned to the bottom-right corner"} width={260} height={150} />
+
+</div>
+
+- **Out of flow**: Absolutely positioned children do not affect sibling placement.
+- **Containing block**: Offsets are measured from the immediate parent `row` or `column`.
+- **Stretching**: Pinning opposite edges stretches the element between them. Pinning all four edges (`.at(0, 0).abs_right(0).abs_bottom(0)`) covers the entire parent container.
+
+:::note
+Elements pinned inside a scrollable container scroll with its content. To keep a floating button stationary over a scrollable list, place it as a sibling of the list rather than inside it: `column([list, button])`.
+:::
+
+## Stacking order (z-index)
+
+By default, absolutely positioned elements paint above in-flow elements, and later siblings paint above earlier ones. Override this order with `.z_index(...)`:
+
+<div class="vitreo-pair">
+
+```rust
+let card = |name| label(name).padding(20).radius(8).color(0x11111B);
+column([
+    card("Ace").background(0x89B4FA).at(16, 12).z_index(1),
+    card("King").background(0xF38BA8).at(64, 44),
+])
+```
+
+<WindowShot src="../img/arrange-order.png" alt={"An Ace card with z_index(1) overlapping a King card declared after it"} width={180} height={120} />
+
+</div>
+
+All elements default to `z_index(0)`, and higher values paint on top. Stacking order is scoped strictly to siblings of the same parent container. For overlays that must appear above the entire window, see [Menus, popups, and dialogs](../popups/).
+
+## Responsive layouts
+
+For layouts that adapt beyond `.flex_wrap()`, read `win::viewport()`—a reactive signal containing the current `(width, height)` of the window:
+
+<div class="vitreo-pair">
+
+```rust
+let narrow = || win::viewport().get().0 < 500;
+row([
+    label("Menu")
+        .padding(12)
+        .stretch()
+        .background(0x2B2E35)
+        .width(move || if narrow() { 64 } else { 200 }),
+    label("Page").padding(12),
+])
+```
+
+<WindowShot src="../img/arrange-narrow.png" alt={"A collapsed 64 px sidebar next to the page area in a narrow viewport"} width={300} height={100} />
+
+</div>
+
+You can also toggle panels completely with `.visible(...)`; see [Windows](../windows/) for viewport-driven visibility patterns.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `.flex(1)` inside a `column` has no effect | The column itself has no bounded height, leaving no extra space to distribute. Give the column `.height(...)`, `.flex(1)`, or `.stretch()` (when inside a `row`). |
+| A text input inside a `row` is too narrow | Inputs inside a `row` shrink to their text width. Add `.flex(1)` or an explicit `.width(...)`. |
+| Unexpected empty space appears after a box | Both `.width(...)` and `.flex(...)` are set on the same element. Use only one. |
+| A `.flex_wrap()` row stays on a single line | The row is nested inside another `row` and expands to its intrinsic width. Add `.flex(1)`. |
+| Content overflows its container bounds | Overflow is visible by default. Call `.overflow_hidden()` to clip children to the container. |
+| Overflowing parts of a child cannot be clicked | Hit-testing clips to the parent container's bounds (see [Event propagation](../events/)). Enlarge the parent container. |
+| Clicking resets the layout to the top | The entire app is wrapped in a single [`reactive`](../run-once/) node. Wrap it in a root `column([...])` and put `.flex(1)` on the element returned by the closure. |
+
+For the complete list of layout and positioning methods, see [Layout properties](../layout-reference/).

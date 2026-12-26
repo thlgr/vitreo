@@ -1,0 +1,126 @@
+---
+title: "Background tasks"
+description: "Offload blocking I/O and heavy computation to background threads with win::spawn, report incremental progress with win::wake, and schedule deferred work."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Offload blocking I/O and heavy computation to background threads with `win::spawn`, report incremental progress with `win::wake`, and schedule deferred work.</p>
+
+vitreo runs all UI logic—event handlers, reactive closures, layout, and painting—on a single thread. Performing blocking work directly on this thread freezes input and rendering. Use `win::spawn` to run slow operations on a worker thread and return the result to the UI thread:
+
+<div class="vitreo-pair tall">
+
+```rust
+let notes = signal(String::from("Nothing loaded yet"));
+let load = move || {
+    notes.set("Loading…".into());
+    win::spawn(
+        || std::fs::read_to_string("notes.txt").unwrap_or_default(),
+        move |found| notes.set(found),
+    );
+};
+column([button("Load", load), text(move || notes.get())]).padding(16).gap(8)
+```
+
+<WindowShot src="../img/background-work-load.png" alt={"A Load button above the text Nothing loaded yet"} width={300} height={110} />
+
+</div>
+
+`win::spawn` accepts two closures:
+
+- **Worker closure**: Executes on a separate OS thread and returns a value.
+- **Completion closure**: Executes back on the UI thread with the returned value, where it is safe to update signals.
+
+## Capturing signal values across threads
+
+`Signal` is not `Send` and cannot be moved into a background thread. Read the required values on the UI thread with `.get()` before calling `win::spawn`:
+
+```rust
+let path = signal(String::from("notes.txt"));
+let size = signal(0);
+let measure = move || {
+    let path = path.get();
+    win::spawn(
+        move || std::fs::read(path).map_or(0, |bytes| bytes.len()),
+        move |bytes| size.set(bytes),
+    );
+};
+button("How big is it?", measure)
+```
+
+## Streaming progress from background threads
+
+To report incremental updates from a long-running task, spawn a standard thread, send messages over a channel, and call `win::wake()` after each send. `win::wake()` is the one vitreo function that is safe to call from any thread. Register a corresponding `win::on_wake` handler on the UI thread to drain the channel:
+
+<div class="vitreo-pair tall">
+
+```rust
+let percent = signal(0);
+let (send, receive) = std::sync::mpsc::channel();
+win::on_wake(move || receive.try_iter().for_each(|now| percent.set(now)));
+
+std::thread::spawn(move || {
+    for step in 1..=100 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let _ = send.send(step);
+        win::wake();
+    }
+});
+text(move || format!("{}%", percent.get())).padding(16)
+```
+
+<WindowShot src="../img/background-work-progress.png" alt={"A progress percentage counting toward 100%"} width={200} height={60} />
+
+</div>
+
+Always drain the entire channel in `on_wake` (as `try_iter()` does), because multiple `wake()` calls arriving close together are coalesced into a single wake event.
+
+:::caution
+Register `win::on_wake` once during app initialization. Handlers persist for the lifetime of the process, so calling `on_wake` inside a click handler accumulates duplicate listeners.
+:::
+
+## Handling stale results
+
+When concurrent background tasks overlap—such as search-as-you-type requests—earlier tasks can finish after newer ones. Track a monotonically increasing request ID in a signal and ignore out-of-date completions:
+
+```rust
+let found = signal(Vec::<String>::new());
+let latest = signal(0);
+let search = move |words: String| {
+    let mine = latest.get() + 1;
+    latest.set(mine);
+    win::spawn(move || slow_search(&words), move |result| {
+        if latest.get() == mine {
+            found.set(result);
+        }
+    });
+};
+```
+
+Tasks started with `win::spawn` cannot be cancelled once running. To avoid spawning a task on every keystroke, debounce input with a timer as described in [Effects and timers](../watching/).
+
+## Scheduling delayed and deferred work
+
+| Schedule | API |
+| --- | --- |
+| Once after a 2-second delay | `win::after(2000, \|\| …)` |
+| Once after a delay, cancellable or resettable | `timer.start(2000, \|\| …)` |
+| Repeating every second | `timer.every(1000, \|\| …)` |
+| Immediately after the current handler and frame finish | `win::defer(\|\| …)` |
+
+## Error handling in background tasks
+
+If the worker closure of `win::spawn` panics, the completion closure never runs, leaving loading states stuck indefinitely. Return a `Result` from the worker closure and handle both outcomes on the UI thread:
+
+```rust
+let message = signal(String::new());
+win::spawn(
+    || std::fs::read_to_string("notes.txt"),
+    move |result| match result {
+        Ok(text) => message.set(text),
+        Err(problem) => message.set(format!("Couldn't open it: {problem}")),
+    },
+);
+```

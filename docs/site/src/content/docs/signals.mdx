@@ -1,0 +1,156 @@
+---
+title: "Signals"
+description: "Signals are reactive state primitives that automatically track which UI closures read them and schedule targeted updates whenever their values change."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+import Demo from '../../components/Demo.astro';
+
+
+<p class="vitreo-lead">Signals are reactive state primitives that automatically track which UI closures read them and schedule targeted updates whenever their values change.</p>
+
+<Demo name="signals" code={"let apples = signal(1);\nlet pears = signal(1);\ncolumn([\n    label(\"Fruit bowl\"),\n    text(move || format!(\"Apples: {}\", apples.get())),\n    text(move || format!(\"Pears: {}\", pears.get())),\n    text(move || {\n        format!(\"Total: {}\", apples.get() + pears.get())\n    }),\n])"} />
+
+In the diagram above, a yellow line indicates a closure that re-executed, and a yellow frame marks a region that repainted. Unrelated elements are skipped automatically without manual subscriptions.
+
+## Creating and reading signals
+
+Create a signal with `signal(value)`, read it with `get()`, and write a new value with `set(value)`:
+
+```rust
+let mood = signal("sleepy");
+mood.get();          // "sleepy"
+mood.set("awake");
+mood.get();          // "awake"
+```
+
+Signals become reactive when read inside a UI closure:
+
+<div class="vitreo-pair">
+
+```rust
+let mood = signal("sleepy");
+text(move || format!("I'm {}", mood.get())).padding(16)
+```
+
+<WindowShot src="../img/signals-mood.png" alt={"Window displaying \"I'm sleepy\""} width={200} height={60} />
+
+</div>
+
+When vitreo mounts this `text` element, it runs the closure once to produce the initial string and records every signal read during execution. Because the closure calls `mood.get()`, vitreo subscribes it to `mood`. Calling `mood.set("awake")` later marks that closure dirty, re-runs it, and repaints only the text element.
+
+## Equality checks and change skipping
+
+vitreo avoids redundant work with two equality checks:
+
+1. **Write-time check (`set`)**: `set()` compares the new value against the stored value using `PartialEq`. If they are equal, no subscribers are notified (demonstrated by the third button in the demo above).
+2. **Output check (after closure execution)**: Even when a closure re-runs, vitreo compares its output against the previously rendered value and skips repainting if the result is identical.
+
+```rust
+let guests = signal(3);
+text(move || if guests.get() > 9 { "Big party".to_string() } else { "Quiet evening".to_string() })
+```
+
+Changing `guests` from `3` to `4` re-runs the closure because it depends on `guests`, but the output remains `"Quiet evening"`, so vitreo performs no repaint.
+
+## Batched frame updates
+
+Calling `set()` updates the stored value immediately, so reading the signal on the next line returns the new value. However, subscribed closures do not run synchronously—vitreo marks them dirty and executes them together on the next frame.
+
+```rust
+let first = signal("Ana");
+let last = signal("Lima");
+button("Someone else", move || {
+    first.set("Rui");
+    last.set("Costa");
+})
+```
+
+Both writes commit before any reactive closure runs. A `text` element reading both `first` and `last` executes once and never displays an intermediate `"Rui Lima"` state.
+
+## Sticky dependency subscriptions
+
+A closure can read a signal conditionally:
+
+```rust
+let secret = signal(true);
+let word = signal("blueberry");
+text(move || if secret.get() { "•••".to_string() } else { word.get().to_string() })
+```
+
+While `secret` is `true`, the closure has not read `word`, so updates to `word` do not wake it. Once `secret` becomes `false` and the closure reads `word`, it remains subscribed to both signals for the lifetime of the element—even if `secret` returns to `true`.
+
+:::note
+Sticky subscriptions rarely have a noticeable cost. At worst, an unused branch triggers one extra closure run whose identical output is filtered out before painting.
+:::
+
+## Copy semantics
+
+`Signal<T>` is `Copy`. It is a lightweight handle to the underlying state, so multiple `move` closures can capture the same signal without calling `.clone()`:
+
+```rust
+let volume = signal(5);
+row([
+    button("Quieter", move || volume.set(volume.get() - 1)),
+    text(move || volume.get().to_string()),
+    button("Louder", move || volume.set(volume.get() + 1)),
+])
+```
+
+## Untracked reads
+
+Use `get_untracked()` to read a signal's current value without subscribing the enclosing closure:
+
+```rust
+let price = signal(10);
+let coupon = signal(2);
+text(move || format!("You pay {}", price.get() - coupon.get_untracked()))
+```
+
+This closure updates when `price` changes, ignores standalone changes to `coupon`, and picks up the latest `coupon` value the next time `price` updates. To suppress tracking across multiple reads, wrap them in `untracked(|| ...)`.
+
+Inside event handlers (such as `.on_click`), `get()` and `get_untracked()` behave identically because handlers are not tracked reactive scopes.
+
+## Reference access and in-place mutation
+
+`get()` clones the stored value. For large types such as `Vec`, use `with` to borrow the value by reference without cloning:
+
+```rust
+let names = signal(vec!["Ana".to_string(), "Rui".to_string()]);
+text(move || format!("{} people", names.with(|list| list.len())))
+```
+
+Use `update` to mutate the value in place:
+
+```rust
+names.update(|list| list.push("Eva".to_string()));
+```
+
+:::caution
+`update` has two caveats:
+- **Always notifies**: Because `update` mutates in place without comparing old and new values, it notifies subscribers even if the callback made no changes.
+- **No re-entrant access**: Do not read or write the same signal inside its own `update` callback, or Rust will panic with `"already mutably borrowed"`.
+:::
+
+## Lifetime and memory model
+
+Storage allocated by `signal(...)` lives for the duration of the program. This trade-off is what makes `Signal<T>` a `Copy` handle with no lifetime annotations or reference-counting overhead.
+
+Create `signal` values once up front during app construction. Do not call `signal(...)` inside dynamic list rows that are repeatedly created and destroyed—use `local` instead, which recycles its storage when rows are removed. See [Local row state](../local-state/).
+
+## Common pitfall: Reading outside a closure
+
+```rust
+let count = signal(0);
+column([
+    label(count.get().to_string()),
+    text(move || count.get().to_string()),
+])
+```
+
+The first line stays `"0"` permanently because `label` receives a static string evaluated once during tree construction. Only `text(move || ...)` registers a reactive closure that re-runs when `count` changes.
+
+## Next steps
+
+- Learn how vitreo executes your UI tree once and scopes updates in [Run-once execution](../run-once/).
+- Manage per-row state safely in [Local row state](../local-state/).

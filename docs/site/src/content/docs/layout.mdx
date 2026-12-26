@@ -1,0 +1,86 @@
+---
+title: "Layout model"
+description: "vitreo uses a single-pass flexbox-like layout built on columns and rows, where available width flows down, measured height flows up, and unchanged subtrees return cached geometry."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+import Demo from '../../components/Demo.astro';
+
+
+<p class="vitreo-lead">vitreo uses a single-pass flexbox-like layout built on columns and rows, where available width flows down, measured height flows up, and unchanged subtrees return cached geometry.</p>
+
+<Demo name="layout" code={"column([one(), two(), three()])"} />
+
+Every interface is composed from nested `column` (vertical) and `row` (horizontal) containers—a column of rows forms a list, and a row of columns forms a sidebar next to a main pane.
+
+## Sizing flow
+
+Layout resolves width top-down and height bottom-up:
+
+1. The window passes its width to the root element.
+2. A `column` offers its available width to each child. Child containers (`column`, `row`) stretch to fill that width, while leaf elements (`text`, `button`) take their intrinsic width.
+3. Each child measures and returns its height at that width. The `column` sums those heights to determine its own height.
+4. In a `row`, children take their intrinsic widths side by side, and the tallest child sets the row's height.
+
+Resolving width before height allows wrapped text to compute its exact line count and height from the available width. Explicit `.width(...)` and `.height(...)` calls override intrinsic sizing.
+
+## Distributing remaining space with .flex
+
+By default, unused container space stays empty—children in a `row` pack to the left. Call `.flex(weight)` on a child to claim remaining space along the container's main axis:
+
+<div class="vitreo-pair tall">
+
+```rust
+row([label("Ana"), label("busy").flex(1), label("12:30")]).padding(16).gap(8)
+```
+
+<WindowShot src="../img/layout-flex.png" alt={"Row showing \"Ana\" and \"busy\" on the left with \"12:30\" pushed to the right edge"} width={320} height={72} />
+
+</div>
+
+Here, `.flex(1)` expands the middle label's box to fill the remaining width, pushing `"12:30"` to the right edge. When multiple children specify `.flex(...)`, they divide remaining space proportionally—`.flex(2)` receives twice the share of `.flex(1)`. In a `column`, `.flex(...)` distributes remaining height the same way.
+
+## Overflow and shrinking
+
+- **In a `row`**: When children exceed available width, shrinkable items yield first—wrapping or ellipsized text and clipping containers. If space is still tight, single-line text is clipped starting from the last child. Buttons and images never shrink and overflow to the right.
+- **In a `column`**: Children do not shrink. Content taller than the container extends below its bounds; use [scrolling](../lists/) to navigate overflow.
+
+## Out-of-flow positioning
+
+Use `.at(x, y)` to remove an element from normal flow and position it at pixel offsets from its parent container's top-left corner:
+
+<div class="vitreo-pair tall">
+
+```rust
+column([
+    label("Mail").padding(12).background(0x2B2E35).radius(8),
+    label("3").padding_x(6).background(0xF38BA8).color(0x11111B).radius(8).at(52, 8),
+])
+.padding(16)
+```
+
+<WindowShot src="../img/layout-float.png" alt={"Mail box with a red \"3\" badge positioned on its top-right corner"} width={140} height={96} />
+
+</div>
+
+Out-of-flow elements do not reserve space or affect sibling placement.
+
+## Differences from CSS
+
+If you are familiar with CSS flexbox, note four differences:
+
+- **Buttons in columns**: Keep their intrinsic width instead of stretching full-width; call `.stretch()` to stretch them.
+- **Border-box sizing**: Padding is included inside explicit dimensions. `.width(200).padding(20)` produces a 200 px box with 160 px of inner content.
+- **Borders**: Drawn on top of the box edge without adding to layout size or shifting content.
+- **Margins**: Never collapse between adjacent elements.
+
+## Layout caching
+
+Every container caches its last layout constraints and computed size. When an element changes, vitreo invalidates caches only along the path from that element up to the window root.
+
+Unchanged containers receiving identical constraints return their cached size immediately without descending into their children. Resizing one row in a list re-measures only that row and its ancestors, while sibling rows simply receive updated positions.
+
+## Next steps
+
+- Apply alignment, spacing, and positioning in [Layout and positioning](../arrange/).
+- Browse all sizing and alignment methods in [Layout properties](../layout-reference/).

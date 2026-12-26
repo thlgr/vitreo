@@ -1,0 +1,308 @@
+---
+title: "Text inputs and forms"
+description: "Build checkboxes, switches, and single-line and multiline text inputs bound to signals, style focus states, handle submission and validation, and manage focus and programmatic edits."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Build checkboxes, switches, and single-line and multiline text inputs bound to signals, style focus states, handle submission and validation, and manage focus and programmatic edits.</p>
+
+Create a text field with `input(key, value, placeholder)`, binding it two-way to a `Signal<String>`:
+
+<div class="vitreo-pair">
+
+```rust
+let name = signal(String::new());
+column([
+    input("name", name, "Your name"),
+    text(move || format!("Hello, {}!", name.get())),
+])
+.padding(16)
+.gap(8)
+```
+
+<WindowShot src="../img/inputs-hello.png" alt={"A text input containing Ana with a live Hello, Ana! greeting below it"} width={300} height={90} />
+
+</div>
+
+Typing updates the signal immediately, and calling `name.set(...)` updates the field.
+
+The first argument (`"name"`) is the input's **key**. Vitreo uses keys to address inputs programmatically and preserve caret position, selection, and undo history across rebuilds. Every input in a window must have a unique key; duplicate keys share and overwrite each other's state.
+
+## Checkboxes, switches, and tabs
+
+`checkbox` and `switch` each take a label and the `Signal<bool>` they turn on and off. `tabs` takes the place of the page it shows:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (hidden, tray, page) = (signal(true), signal(false), signal(0));
+column([
+    checkbox("Show hidden files", hidden),
+    switch("Close to the tray", tray),
+    tabs(page, [
+        ("General", switch("Start with the system", signal(false))),
+        ("Network", label("No proxy")),
+    ]),
+])
+.gap(10)
+.padding(16)
+```
+
+<WindowShot src="../img/inputs-choices.png" alt={"A checked checkbox, a switch that is on, and two tabs over a page with a switch"} width={320} height={250} />
+
+</div>
+
+Setting the signal elsewhere moves the control along. To run something on a change, chain `.on_click(...)`, which runs after the signal has its new value, or [watch the signal](../watching/).
+
+Every page of `tabs` is built once and keeps its state while another one shows. Give any of the three a `.focusable(key)` to reach it from the keyboard: <kbd>Space</kbd> turns a checkbox or a switch over, and the left and right arrow keys go from tab to tab.
+
+## Styling text inputs
+
+An `input` comes in the [default look](../style/#the-default-look), with a ring while focused. Add box styling and `.focus_border(color)` to draw your own:
+
+<div class="vitreo-pair">
+
+```rust
+let email = signal(String::new());
+column([input("email", email, "you@example.com")
+    .padding(10)
+    .background(0x222429)
+    .border(1, 0x3A3F48)
+    .radius(6)
+    .focus_border(0x89B4FA)])
+.padding(16)
+```
+
+<WindowShot src="../img/inputs-box.png" alt={"A rounded dark text input with a blue focus border"} width={300} height={72} />
+
+</div>
+
+Customize placeholder and selection colors with `.placeholder_color(...)` and `.selection_color(...)`. Wrap your preferred styling in a reusable helper:
+
+```rust
+fn field(key: &str, value: Signal<String>, hint: &str) -> Element {
+    input(key, value, hint)
+        .padding(10)
+        .background(0x222429)
+        .radius(6)
+        .focus_border(0x89B4FA)
+        .selection_color(0x3A3F48)
+}
+```
+
+In a `column`, inputs stretch to full width automatically. In a `row`, inputs size to their current text width and grow as you type—add `.flex(1)` or an explicit `.width(...)`.
+
+## Handling submission and escape
+
+Attach `.on_submit(...)` for <kbd>Enter</kbd> and `.on_escape(...)` for <kbd>Esc</kbd>:
+
+```rust
+let (draft, todos) = (signal(String::new()), signal(Vec::new()));
+let add = move || todos.update(|list| list.push(draft.replace(String::new())));
+input("new-todo", draft, "What needs doing?").on_submit(add)
+```
+
+Neither callback receives the string value because the bound signal already holds the latest text.
+
+## Managing focus
+
+Focus an input by key from `app()` or any event handler with `element::focus(key)`:
+
+```rust
+let name = signal(String::new());
+element::focus("name");
+input("name", name, "Your name")
+```
+
+If the target input is not mounted yet (for example, when opening a dialog), vitreo waits up to one second for it to appear and focuses it automatically. Call `element::select_all("name")` alongside `element::focus("name")` to highlight existing text for immediate replacement.
+
+## Password fields
+
+Mask input characters with `.masked(...)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (secret, show) = (signal(String::new()), signal(false));
+row([
+    input("password", secret, "Password").masked(move || !show.get()).flex(1),
+    button("Show", move || show.set(!show.get())),
+])
+.gap(6)
+.padding(16)
+```
+
+<WindowShot src="../img/inputs-password.png" alt={"A masked password input displaying dots next to a Show button"} width={320} height={72} />
+
+</div>
+
+Masked inputs block clipboard copy and suppress screen reader announcements. Because vitreo retains keyed input state after an input unmounts, call `element::forget_input("password")` once the password is no longer needed.
+
+## Multiline inputs
+
+Enable multi-line editing with `.multiline(true)` and `.auto_height(min, max)`:
+
+<div class="vitreo-pair">
+
+```rust
+let note = signal(String::new());
+column([input("note", note, "Write a note")
+    .multiline(true)
+    .enter_newline(true)
+    .auto_height(80, 400)])
+.padding(16)
+```
+
+<WindowShot src="../img/inputs-note.png" alt={"A multiline dark text area containing three lines of text"} width={300} height={130} />
+
+</div>
+
+- **Enter key behavior**: Without `.enter_newline(true)`, <kbd>Enter</kbd> triggers `.on_submit` and <kbd>Shift</kbd>+<kbd>Enter</kbd> inserts a newline. With `.enter_newline(true)`, <kbd>Enter</kbd> inserts a newline and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> submits.
+- **Manual resizing**: Add `.resizable()` to show a bottom-right drag handle.
+- **Scrolling long documents**: Inputs do not scroll internally and clip text that exceeds their max height. Wrap an unconstrained `.auto_height(200, 100_000)` input in a scrollable `column`, which automatically tracks the caret as you type:
+
+```rust
+let (letter, scroll) = (signal(String::new()), signal(0));
+let field = input("letter", letter, "Dear Ana…")
+    .multiline(true)
+    .enter_newline(true)
+    .auto_height(200, 100_000);
+column([field]).height(200).scrollable(scroll)
+```
+
+## Input length and character filtering
+
+Restrict character count with `.max_len(n)` and reject individual typed characters by returning `true` from `.on_type(|c| ...)`:
+
+```rust
+let pin = signal(String::new());
+input("pin", pin, "PIN").max_len(4).on_type(|c| !c.is_ascii_digit())
+```
+
+:::note
+- `.on_type` intercepts keystrokes only; pasted text bypasses it. Always validate the final signal value on submission.
+- Once an input reaches `.max_len`, further keystrokes are blocked even if the current text is selected. The user must delete characters first.
+:::
+
+## Numeric and unmanaged inputs
+
+You can pass an initial `&str` instead of a `Signal<String>` and parse changes in `.on_change`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let boxes = signal(1);
+column([
+    input("boxes", "1", "How many?")
+        .on_change(move |typed| boxes.set(typed.trim().parse().unwrap_or(0))),
+    text(move || format!("{} boxes", boxes.get())),
+])
+.padding(16)
+.gap(8)
+```
+
+<WindowShot src="../img/inputs-number.png" alt={"An input with 12 typed and a reactive 12 boxes label below"} width={300} height={90} />
+
+</div>
+
+Unmanaged inputs reset to their initial string if rebuilt. Inside a `reactive` block or a dynamic list, bind a `Signal<String>` instead.
+
+## Tracking focus changes
+
+Listen for focus and blur transitions with `.on_focus_change(|focused| ...)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (zip, active) = (signal(String::new()), signal(false));
+column([
+    input("zip", zip, "Postal code").on_focus_change(move |on| active.set(on)),
+    label("Five digits, no spaces")
+        .color(0xA7AEB9)
+        .visible(move || active.get()),
+])
+.padding(16)
+.gap(8)
+```
+
+<WindowShot src="../img/inputs-focus.png" alt={"A focused postal code input showing a helper hint underneath"} width={300} height={90} />
+
+</div>
+
+Clicking a button does not blur the focused input. If a commit button should trigger blur handlers immediately, call `element::blur()` followed by `settle()`:
+
+```rust
+button("Done", || {
+    element::blur();
+    settle();
+})
+```
+
+## Tab navigation
+
+Keyboard <kbd>Tab</kbd> traversal between inputs is disabled by default. Enable it once per window in `app()` by calling `element::set_tab_focus(true)`. See [Pointer and keyboard events](../clicks-and-keys/) for focus rings and custom key handling.
+
+## Disabling inputs
+
+Disable editing with `.disabled(...)` and pair it with `.opacity(...)` to indicate the disabled state visually:
+
+```rust
+let (busy, code) = (signal(false), signal(String::new()));
+input("code", code, "Code")
+    .disabled(move || busy.get())
+    .opacity(move || if busy.get() { 0.5 } else { 1.0 })
+```
+
+:::caution
+An input that mounts in the disabled state will not receive keyboard events later even after `.disabled` becomes `false`. If an input must start disabled, wrap it in `reactive(move || input("code", code, "Code").disabled(busy.get()))` so it rebuilds when enabled.
+:::
+
+## Inline styling and custom runs
+
+Highlight substrings (such as titles, mentions, or syntax tokens) in a multiline input with `.styled(|chars, selection| ...)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let post = signal(String::new());
+column([input("post", post, "Title first").multiline(true).styled(|chars, _| {
+    let end = chars.iter().position(|c| *c == ' ').unwrap_or(chars.len());
+    let look = RunLook { weight: Some(700), fg: Some(0x89B4FA), ..Default::default() };
+    InputStyle { runs: vec![InputRun::look(0, end, look)], ..Default::default() }
+})])
+.padding(16)
+```
+
+<WindowShot src="../img/inputs-styled.png" alt={"A multiline input with its first word styled bold and blue"} width={320} height={90} />
+
+</div>
+
+The closure receives the input's characters and current selection range, and returns non-overlapping `InputRun` ranges in ascending character order. `.styled(...)` applies only when `.multiline(true)` is set. To substitute inline graphics (such as custom emoji) in either single-line or multiline inputs, use `.inline(...)`.
+
+## Programmatic editing and undo
+
+Modify an input's text while preserving its undo stack using `element::selection_of` and `element::replace_in`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let code = signal(String::new());
+let field = input("code", code, "Type a (").on_type(|c| {
+    if c != '(' {
+        return false;
+    }
+    let Some((from, to)) = element::selection_of("code") else { return false };
+    element::replace_in("code", (from, to), "()", (from + 1, from + 1))
+});
+column([field]).padding(16)
+```
+
+<WindowShot src="../img/inputs-brackets.png" alt={"An input showing (a + b) with the caret positioned before the closing parenthesis"} width={300} height={68} />
+
+</div>
+
+`element::replace_in(key, replace_range, text, new_selection)` uses character indices (not byte offsets) and records the edit as a single undo step. Calling `signal.set(...)` directly clears the input's undo history, so prefer `replace_in` for live typing assistance.
+
+For the full list of input methods and focus helpers, see [Text and inputs](../text-reference/).

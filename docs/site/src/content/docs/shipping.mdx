@@ -1,0 +1,116 @@
+---
+title: "Packaging and distribution"
+description: "Build standalone Windows executables, hide the console window, embed assets and custom fonts, minimize binary size, and statically link the C runtime."
+---
+
+
+<p class="vitreo-lead">Build standalone Windows executables, hide the console window, embed assets and custom fonts, minimize binary size, and statically link the C runtime.</p>
+
+Compile a release binary with Cargo:
+
+```powershell
+cargo build --release
+```
+
+Cargo outputs a single `.exe` in `target/release` named after your package. End users only need Windows and a Direct3D 11-capable GPU—no installer or framework runtime is required.
+
+## Hiding the console window
+
+By default, Rust binaries on Windows attach a console window. Add the `windows_subsystem` attribute on the very first line of `main.rs` to launch as a GUI application without a console:
+
+```rust
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use vitreo::*;
+
+fn main() -> std::io::Result<()> {
+    vitreo::run(Window::new("My app", [420, 280]), || label("Hello"))
+}
+```
+
+With the console suppressed, `println!` and stderr output are discarded. If `vitreo::run` fails on startup, log the error to a file as shown in [Error handling](../errors/).
+
+## Embedding assets
+
+By default, `img("assets/logo.png")` reads from disk relative to the process working directory, which is fragile when distributing a standalone executable. Enable the `embed-assets` feature to bundle your asset directory directly into the `.exe`.
+
+1. Enable `embed-assets` in `Cargo.toml`:
+
+```toml
+[dependencies]
+vitreo = { path = "../vitreo", features = ["embed-assets"] }
+```
+
+2. Point `VITREO_ASSET_DIR` at your asset folder in `.cargo/config.toml` next to `Cargo.toml`:
+
+```toml
+[env]
+VITREO_ASSET_DIR = { value = "assets", relative = true }
+```
+
+Your application code requires no changes. `img` and `load_font` check embedded bytes first and fall back to disk only if no matching entry exists. To read other bundled files directly, call `embedded`:
+
+```rust
+embedded("assets/greetings.txt")
+```
+
+`embedded` returns the file's bytes or `None`. Paths begin with the asset folder name and are case-sensitive.
+
+:::caution
+Do not omit `.cargo/config.toml`. Without `VITREO_ASSET_DIR`, vitreo embeds its own internal `assets` directory rather than your project's files.
+:::
+
+## Loading custom fonts
+
+Use `load_font` to bundle and register a font at startup without installing it on the user's system:
+
+```rust
+use vitreo::*;
+
+fn main() -> std::io::Result<()> {
+    let _font = load_font("assets/MyFont.ttf")?;
+    let hello = || label("Hello").font_face(Face::Named("My Font"));
+    vitreo::run(Window::new("My font", [320, 160]), hello)
+}
+```
+
+Keep the returned font handle alive for the lifetime of the application—dropping it unloads the font. Pass the font's family name (as displayed when opening the file in Windows) to `Face::Named`, not the filename.
+
+## Optimizing binary size
+
+Configure the release profile in `Cargo.toml` to trade compile time for a smaller executable:
+
+```toml
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+```
+
+A small application with a few embedded assets typically compiles to just over 1 MB with these settings.
+
+:::note
+Avoid adding `panic = "abort"` to `[profile.release]` if you use [`guarded`](../errors/) or `on_panic`, as both require stack unwinding.
+:::
+
+If your application does not load image files, disable the default `images` feature to strip the image loader and codecs:
+
+```toml
+[dependencies]
+vitreo = { path = "../vitreo", default-features = false, features = ["gpu", "text"] }
+```
+
+With `images` disabled, `img` and related helpers are excluded. See [Crates and features](../crates/) for the full feature matrix.
+
+## Static CRT linking
+
+Windows MSVC builds dynamically link against Microsoft's `vcruntime140.dll`, which may be missing on clean Windows installations. Statically link the C runtime to eliminate that dependency:
+
+```powershell
+$env:RUSTFLAGS = "-C target-feature=+crt-static"; cargo build --release
+```
+
+## Linux status
+
+Linux distribution is not yet supported because vitreo does not ship a built-in Linux rendering backend, causing `vitreo::run` to return an error. To implement a custom Linux renderer, see [Custom plugins](../own-plugins/).

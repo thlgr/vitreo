@@ -1,0 +1,211 @@
+---
+title: "Windows and system"
+description: "API reference for window lifecycle, configuration, system integration, clipboard, file dialogs, background tasks, locale formatting, accessibility, panic handling, embedded assets, and runtime statist"
+---
+
+
+<p class="vitreo-lead">API reference for window lifecycle, configuration, system integration, clipboard, file dialogs, background tasks, locale formatting, accessibility, panic handling, embedded assets, and runtime statistics. For guides, see [Windows](../windows/).</p>
+
+"Current window" refers to the window whose callback is executing (for example, the clicked window in an event handler). Calling window-scoped functions in `main` before `vitreo::run` is a no-op. Asynchronous callbacks (`FileDialog` results, `win::defer`, `win::on_wake`, `control.on_close`, and the completion closure of `win::spawn`) execute in the context of the first remaining open window.
+
+## Lifecycle
+
+| Function | Description |
+| --- | --- |
+| `vitreo::run(window, app)` | Opens the initial window, runs `app` once to construct its tree, and returns when the last non-companion window closes. Returns an error on startup failure (see [Error handling](../errors/)); always errors on Linux because no default renderer is provided. |
+| `vitreo::run_with(window, plugins, app)` | Like `vitreo::run`, using custom renderer and text engine `Plugins`. Requires manually registering an image decoder if images are used. |
+| `vitreo::default_plugins()` | Returns the default `Plugins` used by `vitreo::run` so individual plugins can be replaced. |
+| `vitreo::open(window, app)` | Queues opening an additional window. Returns an error if no app is running or window dimensions are invalid. |
+| `vitreo::close()` | Closes the current window. |
+| `win::quit()` | Closes all windows and causes `vitreo::run` to return. |
+
+Windows configured with `.companion(true)` do not keep the application running after all other windows close.
+
+## Window configuration
+
+Construct a window descriptor with `Window::new(title, [width, height])` and chain options in any order. Dimensions specify the client area (excluding title bar and borders); initial screen placement is chosen by the OS.
+
+| Method | Description |
+| --- | --- |
+| `.min_size([width, height])` | Minimum resizable client size. |
+| `.max_size([width, height])` | Maximum resizable client size. |
+| `.resizable(on)` | Enables or disables resizing and the maximize button. Default: `true`. |
+| `.decorations(on)` | Shows or hides the OS title bar and border. Edges remain resizable unless `.resizable(false)` is also set. Default: `true`. |
+| `.custom_titlebar(on)` | Removes only the OS title bar while preserving window shadow, rounded corners, resize edges, and snap behavior. Default: `false`. |
+| `.companion(on)` | Creates an always-on-top helper window omitted from the taskbar that does not steal keyboard focus. Default: `false`. |
+| `.control(&control)` | Binds a `WindowControl` handle to the window. |
+
+## Remote window control
+
+Each `WindowControl` targets a single window; clones reference the same window.
+
+| API | Description |
+| --- | --- |
+| `WindowControl::default()` | Creates an unbound `WindowControl`. |
+| `control.close()` | Closes the bound window (if not yet open, closes immediately upon opening). |
+| `control.on_close(f)` | Runs `f` after the window closes. Stores a single closure (subsequent calls replace it). Does not fire when the process exits with that window. |
+| `control.set_aspect(ratio)` | Locks width-to-height aspect ratio during interactive resizing. |
+
+## Current window operations
+
+| Function | Description |
+| --- | --- |
+| `win::set_title(text)` | Updates the window title. |
+| `win::size()` | Returns the current client area dimensions as `(width, height)`. |
+| `win::viewport()` | Reactive signal of `(width, height)` for tracking window resizes. |
+| `win::focused()` | Reactive signal indicating whether the window is currently focused. |
+| `win::window_focused()` | Untracked snapshot of whether the window is focused. |
+| `win::maximized()` | Reactive signal indicating whether the window is maximized. |
+| `win::is_maximized()` | Untracked snapshot of whether the window is maximized. |
+| `win::minimize()` | Minimizes the window to the taskbar. |
+| `win::toggle_maximize()` | Toggles between maximized and restored states. |
+| `win::begin_drag_move()` | Starts an OS window drag from a pointer press (double-click maximizes). Intended for `.on_pointer_down` on custom title bars. |
+| `win::set_dark_titlebar(on)` | Switches the OS title bar between dark and light mode. Starts light. |
+| `win::handle()` | Returns the native window handle (`HWND` on Windows) for interop. |
+| `win::root()` | Returns the root `Element` of the current window, or `None`. |
+| `win::refresh()` | Schedules a full layout and repaint on the next update (rarely needed when using signals). |
+
+## System integration
+
+| API | Description |
+| --- | --- |
+| `win::request_attention()` | Flashes the taskbar button until the window is focused. |
+| `win::bring_to_front()` | Brings the window to the foreground (falls back to flashing the taskbar button if disallowed by the OS). |
+| `win::allow_foreground(process)` | Grants another process (by PID) permission to take foreground focus. |
+| `win::set_badge(Some(badge))` | Displays a taskbar badge overlay, or clears it with `None`. |
+| `win::Badge { text, description, background, color }` | Badge descriptor: 1–2 character `text`, accessible `description`, and `0xRRGGBB` colors. |
+| `win::beep(hertz, ms)` | Plays a non-blocking tone at `hertz` for `ms` milliseconds. |
+| `win::open_url(address)` | Opens a URL using the system default handler. |
+| `color_scheme()` | Returns `ColorScheme::Light` or `ColorScheme::Dark`, as the system is set. A closure that reads it runs again when the system changes. |
+| `win::on_appearance_change(f)` | Registers a callback for OS theme changes. Stores one app-wide closure. |
+| `win::set_text_scale(scale)` | Scales UI rendering across all windows (`0.5` to `3.0`). Default: `1.0`. |
+| `win::screen_px(length)` | Converts a logical length to physical screen pixels at the active scale. |
+
+## Clipboard
+
+| Function | Description |
+| --- | --- |
+| `win::clipboard_text()` | Reads plain text from the clipboard, or returns `None`. |
+| `win::set_clipboard_text(text)` | Writes plain text to the clipboard. |
+| `win::set_clipboard(text, Some(html))` | Writes plain text along with optional HTML formatting. |
+| `win::clipboard_html()` | Reads clipboard HTML including Windows CF_HTML headers, or returns `None`. |
+| `win::clipboard_image()` | Reads a clipboard image as `Option<ClipboardImage>` (`width`, `height`, and `png` bytes). |
+| `win::set_clipboard_image(width, height, rgba)` | Writes an RGBA image (4 bytes per pixel) to the clipboard. Panics if the byte length does not match dimensions. |
+| `win::clipboard_files()` | Returns paths of files copied in Explorer. |
+| `win::encode_png(width, height, rgba)` | Encodes raw RGBA pixels to PNG bytes without modifying the clipboard. |
+
+If another process holds the clipboard lock, reads return empty/none and writes are ignored.
+
+## File dialogs
+
+Build a dialog starting from `win::FileDialog::new()`, chain configuration methods, and finish with a `pick_*` or `save_file` method. Dialogs open asynchronously after returning and block interaction with app windows while open.
+
+| API | Description |
+| --- | --- |
+| `.title(text)` | Sets the dialog title bar text. |
+| `.filter(name, &["png", "jpg"])` | Adds a file extension filter (callable multiple times). "All files" is always included. |
+| `.directory(path)` | Sets the initial directory. |
+| `.file_name(name)` | Sets the default filename when saving. |
+| `.pick_file(f)` | Opens a single-file picker and invokes `f(Option<PathBuf>)`. |
+| `.pick_files(f)` | Opens a multi-file picker and invokes `f(Vec<PathBuf>)` (empty if cancelled). |
+| `.pick_folder(f)` | Opens a folder picker and invokes `f(Option<PathBuf>)`. |
+| `.save_file(f)` | Opens a save-location dialog and invokes `f(Option<PathBuf>)` without writing to disk. |
+| `.pick_file_blocking()` | Synchronously blocks and returns the selected file path. |
+| `.pick_folder_blocking()` | Synchronously blocks and returns the selected folder path. |
+| `win::open_file_dialog()` | Shorthand blocking file picker returning the path as `String`. |
+| `win::open_folder_dialog()` | Shorthand blocking folder picker returning the path as `String`. |
+| `win::on_file_drop(f)` | Registers an app-wide fallback handler for file drops not handled by any element. Multiple calls append closures. |
+
+## Deferred and background execution
+
+For timers, see [Signals and state](../state-reference/).
+
+| Function | Description |
+| --- | --- |
+| `win::defer(f)` | Schedules `f` to run after the current event handler completes. |
+| `win::spawn(work, done)` | Executes `work` on a background thread, then delivers its result to `done` on the UI thread. |
+| `win::wake()` | Wakes the UI event loop from any thread. |
+| `win::on_wake(f)` | Registers a callback invoked whenever the app is woken (including external wakes). Multiple calls append closures. |
+
+## Dates and locale
+
+Timestamps are Unix epoch milliseconds (since 1970-01-01 UTC).
+
+| Function | Description |
+| --- | --- |
+| `win::local_parts(ms)` | Converts `ms` to local `(year, month, day, hour, minute, second)`. |
+| `win::month_day(ms)` | Formats a localized date string, e.g., `"Friday, December 25"`. |
+| `win::short_date(ms)` | Formats a localized short date string, e.g., `"12/25/2026"`. |
+| `win::hour12()` | Returns whether the user's locale uses a 12-hour clock. |
+| `win::locale_lang()` | Returns the user's short language code, e.g., `"en"`. |
+
+## Accessibility
+
+The element methods below apply to any element without altering visual presentation or interaction behavior.
+
+| API | Description |
+| --- | --- |
+| `.aria_label(text)` | Sets the accessible name read by screen readers (plain value or closure). |
+| `.role(role)` | Sets the semantic `Role` (see [Keys, cursors, and roles](../keys-reference/)). |
+| `.aria_checked(move \|\| …)` | Reactive boolean indicating checked or selected state. |
+| `.aria_expanded(move \|\| …)` | Reactive boolean indicating expanded or collapsed state. |
+| `win::announce(text, polite)` | Sends a live-region announcement to the screen reader (`polite = true` waits for current speech to finish). |
+
+## Panic handling
+
+| Function | Description |
+| --- | --- |
+| `guarded(key, view, fallback)` | Error boundary rendering `view()`, or `fallback(message)` if building or updating panics. Retries when `key()` changes. |
+| `on_panic(f)` | Catches panics in `win::defer`, `win::on_wake`, and the completion closure of `win::spawn`, passing the message and location to `f`. Stores a single closure. |
+
+## Embedded assets and fonts
+
+| Function | Description |
+| --- | --- |
+| `embedded(path)` | Returns the byte slice of a file embedded in the executable, or `None`. Requires the `embed-assets` feature (see [Crates and features](../crates/)). |
+| `load_font(path)` | Loads a font file for the application and returns a `Font` handle; the font remains loaded while the handle is alive. |
+
+## Runtime statistics and profiling
+
+| Function | Description |
+| --- | --- |
+| `stats::set_enabled(on)` | Enables or disables runtime counter collection. Disabled by default. |
+| `stats::enabled()` | Returns whether counter collection is enabled. |
+| `stats::read(which, reset)` | Reads a counter value, optionally resetting it to `0`. |
+| `stats::query(which, reset)` | Like `read`, also supporting window-inspecting counters. |
+| `memtag(name, f)` | Runs `f` with allocations attributed to `name` when the `memtrace` feature is enabled. |
+
+Available counters:
+
+| Constant | Description |
+| --- | --- |
+| `stats::PRESENTS` | Frames presented. |
+| `stats::BUSY_US` | Total work time in microseconds. |
+| `stats::MAX_US` | Longest single work unit in microseconds. |
+| `stats::SLOW` | Work units exceeding 16 ms. |
+| `stats::DISPATCHES` | Total work units dispatched. |
+| `stats::TIMERS` | Timer callbacks fired. |
+| `stats::DAMAGE_PX` | Pixels repainted. |
+| `stats::ELEMENTS` | Element count in the current window (`query` only). |
+| `stats::BINDINGS` | Active property binding closures in the current window (`query` only). |
+| `stats::CENSUS` | Element count with tree location dump (`query` only). |
+| `stats::WORK` | Frame count with per-frame work dump (`query` only). |
+
+## Linux platform notes
+
+Linux does not ship a default renderer; these notes apply when supplying a custom renderer backend.
+
+| API / Feature | Linux behavior |
+| --- | --- |
+| `minimize`, `toggle_maximize`, `begin_drag_move`, `set_dark_titlebar`, `set_text_scale`, `set_badge`, `beep`, `announce`, `allow_foreground`, `set_clipboard_image` | No-op. |
+| `maximized`, `is_maximized` | Always `false`. |
+| `WindowControl` | No-op. |
+| `.custom_titlebar`, `.companion` | Ignored. |
+| `bring_to_front` | Equivalent to `request_attention`. |
+| `clipboard_html` | Always `None`. |
+| Clipboard | Requires `wl-clipboard` or `xclip`. |
+| `FileDialog` | Requires `zenity` or `kdialog`. |
+| `color_scheme` | Asks the desktop portal through `gdbus` and hears its changes. `GTK_THEME`, where set, goes first. `Light` without either. |
+| `month_day`, `short_date` | English locale, ISO format `2026-12-25`. |
+| `on_panic` | Never runs; panics abort/terminate normally. |
+| Screen readers | Not integrated. |

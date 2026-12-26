@@ -1,0 +1,13 @@
+[package]
+name = "vitreo-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Core retained UI tree, signals, layout, and plugin contracts for vitreo"
+
+[features]
+profile = []
+embed-assets = []
+memtrace = []
+
+[dependencies]

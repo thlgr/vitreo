@@ -1,0 +1,299 @@
+---
+title: "Custom elements"
+description: "Build reusable UI components as plain Rust functions, implement the Leaf trait for custom layout and painting, or render raw pixel buffers with Widget."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Build reusable UI components as plain Rust functions, implement the `Leaf` trait for custom layout and painting, or render raw pixel buffers with `Widget`.</p>
+
+In most cases, a custom element is a plain Rust function that returns an `Element`:
+
+<div class="vitreo-pair tall">
+
+```rust
+fn tag(words: &str) -> Element {
+    label(words).padding(6).radius(8).background(0x2B2E35)
+}
+
+row([tag("New"), tag("On sale"), tag("Last one")]).gap(8).padding(16)
+```
+
+<WindowShot src="../img/own-elements-tag.png" alt={"Three rounded grey pill tags labeled New, On sale, and Last one"} width={260} height={64} />
+
+</div>
+
+No registration or trait boilerplate is required. Callers can continue chaining standard styling methods onto the returned element, such as `tag("On sale").background(0xF38BA8)`.
+
+## Stateful components
+
+Create a `signal` inside a component function to give each instance its own encapsulated state:
+
+<div class="vitreo-pair">
+
+```rust
+fn counter(name: &'static str) -> Element {
+    let count = signal(0);
+    row([
+        button("+", move || count.set(count.get() + 1)),
+        text(move || format!("{name}: {}", count.get())),
+    ])
+    .gap(8)
+    .items_center()
+}
+
+column([counter("Apples"), counter("Pears")]).gap(8).padding(16)
+```
+
+<WindowShot src="../img/own-elements-counter.png" alt={"Two counter rows with plus buttons showing Apples: 2 and Pears: 0"} width={220} height={116} />
+
+</div>
+
+- **Scoped instances**: If the component is rendered inside a list row or a `reactive` closure, use `local` instead of `signal`. See [Local row state](../local-state/).
+- **External state**: Accept a `Signal` parameter when the component should read or mutate state owned by a parent.
+
+## Custom drawing with canvas
+
+For fixed-size procedural drawing, start with [`canvas`](../pictures/). Implement `Leaf` below only when your element needs intrinsic sizing, custom reactive properties, or coordinate-level pointer handling.
+
+## Implementing the `Leaf` trait
+
+Built-in leaves such as text, buttons, and sliders all implement `Leaf`. A minimal custom leaf requires four methods:
+
+<div class="vitreo-pair">
+
+```rust
+use std::any::Any;
+use vitreo::style::BoxStyle;
+
+struct Dot;
+
+impl Leaf for Dot {
+    fn as_any(&self) -> &dyn Any { self }
+    fn natural_width(&self, b: &BoxStyle) -> i32 { 16 + b.pad_h() }
+    fn layout_height(&self, b: &BoxStyle, _width: i32, offered: Option<i32>) -> i32 {
+        b.h.get().or(offered).unwrap_or(16 + b.pad_v())
+    }
+    fn paint(&self, b: &BoxStyle, color: u32) {
+        let r = b.content_rect();
+        raster::fill_rounded(r, color, r.h / 2);
+    }
+}
+
+column([leaf(Dot).color(0xA6E3A1)]).padding(16)
+```
+
+<WindowShot src="../img/own-elements-dot.png" alt={"A solid green circular dot"} width={64} height={64} />
+
+</div>
+
+| Method | Responsibility |
+| --- | --- |
+| `as_any` | Always returns `self` so vitreo can downcast the leaf node. |
+| `natural_width` | Returns the preferred intrinsic width, including horizontal padding (`b.pad_h()`). |
+| `layout_height` | Returns the height for a given width. Respect an explicit `b.h` first, then `offered`, then the intrinsic height plus `b.pad_v()`. |
+| `paint` | Draws inside `b.content_rect()` using the inherited foreground `color`. |
+
+Wrapping the struct with `leaf(Dot)` produces a standard `Element`. Backgrounds, borders, shadows, corner radii, `.on_click`, `.visible`, and all other box properties work automatically—your `paint` method only draws the interior content.
+
+## Adding reactive properties
+
+To expose chainable properties that accept either static values or reactive closures (like `.color`), define an extension trait on `Element` backed by `bind_property`:
+
+<div class="vitreo-pair tall">
+
+```rust
+use std::{any::Any, cell::Cell, hash::Hasher};
+use vitreo::style::BoxStyle;
+
+struct Meter { level: Cell<f32> }
+
+impl Leaf for Meter {
+    fn as_any(&self) -> &dyn Any { self }
+    fn natural_width(&self, b: &BoxStyle) -> i32 { 120 + b.pad_h() }
+    fn layout_height(&self, b: &BoxStyle, _width: i32, offered: Option<i32>) -> i32 {
+        b.h.get().or(offered).unwrap_or(8 + b.pad_v())
+    }
+    fn fingerprint(&self, hash: &mut dyn Hasher) -> bool {
+        hash.write_u32(self.level.get().to_bits());
+        true
+    }
+    fn paint(&self, b: &BoxStyle, color: u32) {
+        let r = b.content_rect();
+        let full = Rect { w: (r.w as f32 * self.level.get()) as i32, ..r };
+        raster::fill_rounded(r, 0x3A3F48, 4);
+        raster::fill_rounded(full, color, 4);
+    }
+}
+
+trait MeterExt {
+    fn level(self, value: impl Into<Property<f32>>) -> Element;
+}
+
+impl MeterExt for Element {
+    fn level(self, value: impl Into<Property<f32>>) -> Element {
+        self.bind_property(value, own_key(0), false, |el, value| {
+            el.with_leaf(|_, meter: &Meter| meter.level.set(value))
+                .expect("level() requires a meter");
+        })
+    }
+}
+
+let volume = signal(0.7);
+let meter = leaf(Meter { level: Cell::new(0.0) });
+column([meter.level(move || volume.get()).color(0x89B4FA)]).padding(16)
+```
+
+<WindowShot src="../img/own-elements-meter.png" alt={"A horizontal grey progress meter filled 70% with blue"} width={200} height={64} />
+
+</div>
+
+`bind_property` handles reactive tracking, diffing, and repaint scheduling. Pass four arguments:
+
+- **Property value**: An `impl Into<Property<T>>` (either a static value or a closure).
+- **Property key**: A unique slot from `own_key(0)` through `own_key(31)` for each property on your leaf.
+- **Relayout flag**: Pass `true` if changing this property can affect element dimensions, or `false` for paint-only updates.
+- **Setter closure**: Applies the new value via `el.with_leaf(...)`.
+
+:::caution
+Always implement `fingerprint` and hash every field that `paint` reads. vitreo may cache painted element textures; omitting state from `fingerprint` causes stale frames to be displayed.
+:::
+
+## Custom pointer handling
+
+Standard handlers (`.on_click`, `.on_drag`, `.focusable`, `.on_key`) work on every `Leaf`. Override `pointer_down`, `pointer_drag`, and `update` only when the leaf itself needs element-local pointer coordinates (such as a slider or scrub pad):
+
+<div class="vitreo-pair tall">
+
+```rust
+use std::{any::Any, cell::Cell, hash::Hasher};
+use vitreo::{leaf::invalidate, style::BoxStyle};
+
+struct Pad { x: Cell<i32> }
+
+impl Leaf for Pad {
+    fn as_any(&self) -> &dyn Any { self }
+    fn natural_width(&self, _: &BoxStyle) -> i32 { 200 }
+    fn layout_height(&self, _: &BoxStyle, _: i32, _: Option<i32>) -> i32 { 40 }
+    fn fingerprint(&self, hash: &mut dyn Hasher) -> bool {
+        hash.write_i32(self.x.get());
+        true
+    }
+    fn paint(&self, b: &BoxStyle, color: u32) {
+        let r = b.rect.get();
+        raster::fill(Rect { x: r.x + self.x.get(), w: 2, ..r }, color);
+    }
+    fn pointer_down(&self, b: &BoxStyle, x: i32, y: i32, _shift: bool) -> PointerResult {
+        self.pointer_drag(b, x, y);
+        PointerResult::Drag
+    }
+    fn pointer_drag(&self, b: &BoxStyle, x: i32, _y: i32) {
+        self.x.set(x - b.rect.get().x);
+        invalidate(b);
+    }
+    fn update(&self, b: &BoxStyle, _: &Element, ctx: &mut UpdateCtx) -> bool {
+        ctx.damage(b.rect.get());
+        false
+    }
+}
+
+column([leaf(Pad { x: Cell::new(0) }).radius(8).background(0x2B2E35)]).padding(16)
+```
+
+<WindowShot src="../img/own-elements-pad.png" alt={"A dark grey pad with a vertical indicator line drawn at the clicked x-coordinate"} width={232} height={72} />
+
+</div>
+
+The `PointerResult` returned by `pointer_down` controls event routing:
+
+- **`PointerResult::Ignored`**: Falls through to the element's `.on_click` handler and ancestors.
+- **`PointerResult::Handled`**: Consumes the press and stops propagation.
+- **`PointerResult::Drag`**: Consumes the press and routes subsequent pointer moves to `pointer_drag` until release.
+
+Calling `invalidate(b)` schedules an `update` pass before the next frame rather than painting immediately. In `update`, report the damaged region with `ctx.damage(...)`. If the leaf's size may have changed, call `ctx.relayout()` and return `true`.
+
+## Pixel surfaces and vector graphics
+
+To display raw pixel buffers (from cameras, video decoders, or software renderers), upload them to a `PixelSurface` and wrap it in a `Widget`:
+
+<div class="vitreo-pair tall">
+
+```rust
+struct Picture(PixelSurface);
+
+impl Widget for Picture {
+    fn paint(&self, place: Rect) { self.0.draw(place) }
+}
+
+let shades = (0..256u32).map(|i| 0xFF000000 | i * 0x010101).collect();
+let mut surface = PixelSurface::default();
+surface.set_pixels(256, 1, shades);
+column([widget(200, 40, Picture(surface))]).padding(16)
+```
+
+<WindowShot src="../img/own-elements-pixels.png" alt={"A horizontal gradient strip transitioning from black to white"} width={232} height={72} />
+
+</div>
+
+Pixels use premultiplied `0xAARRGGBB` format: opaque pixels require `0xFF` in the alpha byte, and semi-transparent pixels must have their RGB channels premultiplied by alpha.
+
+To trigger repaints when pixel data changes, implement `Widget::place` to store the `WidgetPlacement` handle and call `redraw()` on it:
+
+<div class="vitreo-pair tall">
+
+```rust
+use std::{cell::{Cell, RefCell}, rc::Rc};
+
+#[derive(Default)]
+struct Screen { surface: RefCell<PixelSurface>, at: Cell<Option<WidgetPlacement>> }
+struct Shown(Rc<Screen>);
+
+impl Widget for Shown {
+    fn paint(&self, place: Rect) { self.0.surface.borrow().draw(place) }
+    fn place(&self, at: Option<WidgetPlacement>) { self.0.at.set(at) }
+}
+
+let screen = Rc::new(Screen::default());
+let shown = widget(200, 48, Shown(screen.clone()));
+let red = button("Red", move || {
+    screen.surface.borrow_mut().set_pixels(1, 1, vec![0xFFF38BA8]);
+    if let Some(at) = screen.at.get() {
+        at.redraw();
+    }
+});
+column([shown, red]).gap(8).padding(16)
+```
+
+<WindowShot src="../img/own-elements-redraw.png" alt={"A solid red pixel surface above a Red button"} width={232} height={120} />
+
+</div>
+
+`place` is called with `None` when the widget is hidden or detached, providing a hook to pause external streams such as a camera feed.
+
+For antialiased vector paths, rasterize onto a `VectorCanvas` and upload the resulting buffer to a `PixelSurface`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let mut line = VectorPath::new();
+line.move_to(20.0, 180.0).cubic_to(160.0, 180.0, 120.0, 20.0, 380.0, 20.0);
+let mut paper = VectorCanvas::new(400, 200);
+paper.stroke(&line, 6.0, 0x89B4FA, 1.0);
+
+let mut surface = PixelSurface::default();
+surface.set_pixels(400, 200, paper.pixels());
+column([widget(200, 100, Picture(surface))]).padding(16)
+```
+
+<WindowShot src="../img/own-elements-curve.png" alt={"A smooth antialiased blue cubic curve from bottom-left to top-right"} width={232} height={132} />
+
+</div>
+
+Rendering `VectorCanvas` at 2× the logical widget dimensions keeps curves crisp under display scaling.
+
+For hardware-decoded video, `vitreo-d3d11` exposes `copy_frame` and `show_frame` so frames already on the GPU can be displayed without CPU readback.
+
+## Error boundaries for custom elements
+
+[`guarded`](../errors/) catches panics during element construction and `update`, but it does **not** catch panics inside `paint`. Keep `paint` implementations infallible.

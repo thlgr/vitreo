@@ -1,0 +1,61 @@
+---
+title: "Architecture"
+description: "vitreo separates its zero-dependency core engine from swappable platform plugins for GPU rendering, text shaping, and image decoding."
+---
+
+
+<p class="vitreo-lead">vitreo separates its zero-dependency core engine from swappable platform plugins for GPU rendering, text shaping, and image decoding.</p>
+
+In typical apps, `vitreo::run` wires the platform defaults automatically. Understanding the crate split clarifies why platform crates like `vitreo-wic` exist, why Linux has no built-in renderer yet, and how to plug in a custom backend.
+
+## Core engine (vitreo-core)
+
+`vitreo-core` owns the retained element tree, signal tracking, layout engine, damage tracking, OS windowing, and pointer/keyboard input dispatch.
+
+It has zero external dependencies (`std` only), keeping compilation fast and isolating core UI semantics from third-party crates. `vitreo-core` never talks directly to a GPU, font rasterizer, or image codec—it delegates those responsibilities through plugin traits.
+
+## Platform plugins
+
+Three plugin roles sit around `vitreo-core`:
+
+- **Renderer (`vitreo-d3d11` on Windows)**: Executes draw lists (boxes, text runs, images) on the GPU.
+- **Text engine (`vitreo-directwrite` on Windows)**: Performs font lookup, kerning, text measurement, and glyph rasterization via the OS so text matches native applications.
+- **Image decoder (`vitreo-wic` on Windows)**: Decodes image files using OS-provided codecs.
+
+The root `vitreo` facade crate wires these platform defaults together behind `vitreo::run` so applications need only a single dependency in `Cargo.toml`.
+
+## End-to-end frame flow
+
+When a button press increments a counter from `"9"` to `"10"`:
+
+1. `vitreo-core` dispatches the press, runs the handler, updates the signal, and re-runs the text closure.
+2. `vitreo-core` queries the text engine for the width of `"10"` and recalculates affected layout.
+3. `vitreo-core` computes dirty rectangles and builds a draw list for the changed region.
+4. The text engine rasterizes any glyph not yet cached at that size.
+5. The renderer executes the draw list and presents the updated frame.
+
+Plugins do not know about widgets, signals, or each other—they only answer trait calls from `vitreo-core`. See [Update cycle](../updates/) for the full frame pipeline.
+
+## Design trade-offs
+
+Splitting the engine from platform plugins provides three main benefits and one constraint:
+
+- **Independent evolution**: Renderers, font backends, and image codecs can be replaced or updated without touching `vitreo-core`.
+- **Headless testing**: A recording backend logs draw calls without a GPU, which vitreo uses to test itself.
+- **Lean binaries**: Apps that do not load images can disable the image plugin via Cargo features (see [Crates and features](../crates/)).
+- **Fixed primitive set**: Draw lists support a defined set of primitives—boxes, rounded corners, shadows, blur, text, and images. For custom visual effects outside that set, render pixels directly into a buffer (see [Custom elements](../own-elements/)).
+
+## GPU device-loss recovery
+
+Driver updates or sleep/wake cycles can invalidate all GPU resources. Because `vitreo-core` retains the full UI tree and never depends on GPU-side state, it recovers automatically: it reinitializes the renderer, re-uploads cached glyphs and images, and repaints the window with no intervention from application code.
+
+## Platform support and Linux status
+
+On Linux, windowing, keyboard and mouse input, text shaping, and image decoding are implemented, but no GPU renderer ships yet. Calling `vitreo::run` on Linux therefore returns an error.
+
+Because the renderer is a standard plugin, a custom rendering backend can be implemented without modifying `vitreo-core`. Start with [Custom plugins](../own-plugins/).
+
+## Next steps
+
+- Review optional crates and feature flags in [Crates and features](../crates/).
+- Build or swap a backend in [Custom plugins](../own-plugins/).

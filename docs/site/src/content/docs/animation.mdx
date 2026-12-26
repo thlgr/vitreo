@@ -1,0 +1,159 @@
+---
+title: "Animations and transitions"
+description: "Animate numeric properties smoothly with easing curves, choreograph enter and exit fades, run busy-state loops with cycle, and support reduced motion."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+import Demo from '../../components/Demo.astro';
+
+
+<p class="vitreo-lead">Animate numeric properties smoothly with easing curves, choreograph enter and exit fades, run busy-state loops with `cycle`, and support reduced motion.</p>
+
+An animation in vitreo is a reactive `f32` value that interpolates toward a target whenever a signal changes. Read it inside any property closure:
+
+<div class="vitreo-pair tall">
+
+```rust
+let wide = signal(false);
+let w = animate(move || if wide.get() { 220.0 } else { 90.0 }, 220, Easing::EaseOut);
+column([
+    button("Toggle", move || wide.set(!wide.get())),
+    column([])
+        .height(24)
+        .width(move || px(w.get()))
+        .radius(6)
+        .background(0x89B4FA),
+])
+.padding(16)
+.gap(12)
+```
+
+<WindowShot src="../img/animation-bar.png" alt={"A Toggle button above an animated blue bar expanded to 220 pixels"} width={260} height={100} />
+
+</div>
+
+`animate(target, duration_ms, easing)` initializes at the first target without animating. When `wide` toggles, `w.get()` interpolates from `90.0` to `220.0` over 220 ms. Use `px(w.get())` to round `f32` values for integer-pixel properties such as `.width(...)`.
+
+## Easing curves
+
+Compare the built-in easing curves interactively:
+
+<Demo name="easing" />
+
+- **`Easing::EaseOut`**: Starts quickly and decelerates smoothly; best for entrances and expanding panels.
+- **`Easing::EaseInOut`**: Accelerates and decelerates symmetrically; suited for elements moving between two positions.
+- **`Easing::Linear`**: Constant velocity; suited for progress indicators and continuous spinners.
+- **`Easing::CubicBezier(x1, y1, x2, y2)`**: Custom CSS cubic-bezier curve. Output is clamped to `[0.0, 1.0]`, so curves do not overshoot past the target.
+
+If the target changes mid-transition, the animation reverses from its current interpolated value and runs for the full duration toward the new target.
+
+## Enter and exit transitions
+
+`animate_bool(cond, duration_ms, easing)` interpolates between `0.0` (`false`) and `1.0` (`true`). Bind `.visible(move || fade.present())` so the element remains mounted until the exit transition reaches `0.0`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let open = signal(false);
+let fade = animate_bool(move || open.get(), 180, Easing::EaseOut);
+column([
+    button("Notice", move || open.set(!open.get())),
+    label("Saved your changes")
+        .padding(8)
+        .radius(6)
+        .background(0x2B2E35)
+        .opacity(move || fade.get())
+        .transform(move || Transform::translate(0.0, 8.0 * (1.0 - fade.get())))
+        .visible(move || fade.present()),
+])
+.padding(16)
+.gap(10)
+```
+
+<WindowShot src="../img/animation-fade.png" alt={"A Notice button above a card that fades and slides into view"} width={260} height={116} />
+
+</div>
+
+Animating `.opacity(...)` and `.transform(...)` skips layout on every frame, keeping transitions smooth even in complex windows. Note that `.transform(...)` is paint-only: pointer hit-testing remains at the element's laid-out rectangle.
+
+## Smooth hover transitions
+
+Style patches in `.hover(...)` switch instantaneously. For smooth hover transitions, track hover state in a signal via `.on_hover(...)` and drive an `animate_bool` from it:
+
+<div class="vitreo-pair tall">
+
+```rust
+let inside = signal(false);
+let warm = animate_bool(move || inside.get(), 160, Easing::EaseOut);
+column([
+    label("Point at me")
+        .padding(12)
+        .radius(8)
+        .background(0x89B4FA)
+        .background_alpha(move || 0.2 + 0.5 * warm.get())
+        .on_hover(move |on| inside.set(on)),
+])
+.padding(16)
+```
+
+<WindowShot src="../img/animation-hover.png" alt={"A blue-tinted rounded label transitioning its background opacity on hover"} width={260} height={80} />
+
+</div>
+
+## Looping animations
+
+Use `cycle(period_ms, steps, active, map)` for repeating animations such as loading spinners or pulsing indicators:
+
+<div class="vitreo-pair tall">
+
+```rust
+const ARC: Svg = Svg::stroked([0.0, 0.0, 24.0, 24.0], 3.0, &["M12 3a9 9 0 1 1-9 9"]);
+let busy = signal(true);
+let angle = cycle(900, 18, move || busy.get(), |t| t * 360.0);
+row([
+    svg(ARC, 24, 24).color(0x89B4FA).rotate(move || angle.get()),
+    label("Loading..."),
+])
+.padding(16)
+.gap(10)
+.items_center()
+```
+
+<WindowShot src="../img/animation-spinner.png" alt={"A rotating blue SVG arc spinner beside a Loading... label"} width={220} height={80} />
+
+</div>
+
+Parameters:
+
+1. **`period_ms`**: Duration of one full cycle in milliseconds (`900`).
+2. **`steps`**: Discrete ticks per cycle (`18`). Lower step counts reduce frame redraws.
+3. **`active`**: Reactive predicate controlling whether the timer runs (`move || busy.get()`).
+4. **`map`**: Maps normalized progress `t` in `[0.0, 1.0)` to the output value.
+
+When `active` becomes `false`, the timer stops and the value resets to `map(0.0)`. Always tie `cycle`'s `active` predicate to the same condition as `.visible(...)`, because an active `cycle` continues waking the window even when its element is hidden.
+
+## Supporting reduced motion
+
+Use `animate_for` and `animate_bool_for` to compute the duration dynamically when each transition begins. Returning `0` snaps immediately to the target:
+
+```rust
+let (reduce, open) = (signal(false), signal(false));
+let fade = animate_bool_for(
+    move || open.get(),
+    move || if reduce.get() { 0 } else { 180 },
+    Easing::EaseOut,
+);
+label("Hello").opacity(move || fade.get())
+```
+
+## Scheduling, lifecycle, and performance
+
+Active animations tick once per monitor refresh (60 Hz, 144 Hz, etc.). Each tick updates only the bindings reading that animation signal and repaints only the affected damage rects. Once all animations settle, the window returns to idle.
+
+:::caution
+Create `animate`, `animate_bool`, and `cycle` once when building the tree—never inside a `reactive(...)` block or a rebuilding list row. Their internal state persists for the lifetime of the process, so repeated creation leaks memory.
+:::
+
+For large panels (at least 256×256 px, containing no `canvas` or `.backdrop_blur`) that fade or slide, add `.paint_layer()` to cache the panel into an offscreen surface and composite it during each animation frame.
+
+For all animation functions and easing types, see [Styling and animation](../style-reference/). For rendering optimization tips, see [Performance](../speed/).

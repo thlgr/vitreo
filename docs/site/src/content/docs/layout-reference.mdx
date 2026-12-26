@@ -1,0 +1,89 @@
+---
+title: "Layout properties"
+description: "API reference for sizing, spacing, flex alignment, absolute positioning, overflow clipping, scrolling, and geometry inspection. For layout rules, see Layout model."
+---
+
+
+<p class="vitreo-lead">API reference for sizing, spacing, flex alignment, absolute positioning, overflow clipping, scrolling, and geometry inspection. For layout rules, see [Layout model](../layout/).</p>
+
+Unless noted, methods accept either a plain value or a reactive closure (`Property<T>`), return `Element`, and work on any element. Dimensions are whole pixels (`i32`); negative values clamp to `0` except for margins and `abs_*` offsets.
+
+## Sizing
+
+| API | Description |
+| --- | --- |
+| `.width(n)` / `.w(n)` | Sets fixed box width in pixels (including padding). |
+| `.height(n)` / `.h(n)` | Sets fixed box height in pixels (including padding). Ignored by `svg`. |
+| `.size(n)` | Sets both width and height to `n` pixels. |
+| `.min_width(n)` | Minimum box width. Takes precedence over `max_width` on conflict. Default: `0`. |
+| `.min_height(n)` | Minimum box height. Takes precedence over `max_height` on conflict. Default: `0`. |
+| `.max_width(n)` | Maximum box width. Default: unlimited (`i32::MAX`). |
+| `.max_height(n)` | Maximum box height. Default: unlimited (`i32::MAX`). |
+| `px(f)` | Utility function that rounds an `f32` to the nearest `i32` pixel. |
+
+## Padding and margin
+
+| Method | Description |
+| --- | --- |
+| `.padding(n)` | Inner spacing on all four sides. Default: `0` (`button`: 14 horizontal, 8 vertical). |
+| `.padding_x(n)` / `.padding_y(n)` | Inner spacing on left and right, or top and bottom. |
+| `.padding_top(n)` / `.padding_right(n)` / `.padding_bottom(n)` / `.padding_left(n)` | Inner spacing on a single side. |
+| `.margin_top(n)` / `.margin_right(n)` / `.margin_bottom(n)` / `.margin_left(n)` | Outer spacing on a single side. May be negative. Default: `0`. |
+
+## Flex and alignment
+
+Container-only methods panic at build time if called on a leaf element.
+
+| Method | Description |
+| --- | --- |
+| `.flex(weight)` | Any element. Allocates a proportional share of remaining space along the parent's main axis (height in a column, width in a row). Default: `0`. |
+| `.stretch()` | Any element. Expands to fill the parent along the cross axis (width in a column, height in a row). Takes no arguments. |
+| `.gap(n)` | Container (`row` or `column`). Spacing between adjacent children. Default: `0`. |
+| `.items_center()` | Container. Centers children along the cross axis. |
+| `.items_end()` | Container. Aligns children to the far edge along the cross axis. |
+| `.justify_center()` | Container. Centers children as a group along the main axis. |
+| `.justify_between()` | Container. Places the first child at the start, the last at the end, and distributes remaining space evenly between them. |
+| `.flex_wrap()` | `row` only (panics on a column or leaf). Wraps children onto additional lines when they exceed available width. |
+
+## Positioning and stacking
+
+Setting any `abs_*` edge or `.at` removes the element from normal flow. Coordinates are measured from the direct parent's box edges (excluding its padding).
+
+| API | Description |
+| --- | --- |
+| `.abs_left(n)` / `.abs_right(n)` / `.abs_top(n)` / `.abs_bottom(n)` | Offset from the corresponding edge of the direct parent. May be negative. |
+| `.at(x, y)` | Shorthand for `.abs_left(x).abs_top(y)`. |
+| `el.abs()` | Returns `Option<element::Abs>` containing the configured edges, or `None` if in normal flow. |
+| `.z_index(n)` | Stacking order among siblings of the same parent (higher values render on top). May be negative. Default: `0`. |
+| `.overflow_hidden()` | Container (`row` or `column`). Clips children and pointer hit-testing to the box bounds and border radius. |
+
+## Scrolling
+
+| API | Description |
+| --- | --- |
+| `.scrollable(signal)` | Column (panics on a leaf). Enables vertical scrolling driven by a `Signal<i32>` offset (`0` = top; negative values count from the bottom). |
+| `.scrollable_x(signal)` | Column only (panics on a row or leaf). Enables horizontal scrolling driven by a `Signal<ScrollX>`. Does not draw a scrollbar. |
+| `.stick_to_bottom(px)` | Container. Automatically scrolls to follow new content at the bottom when already within `px` of the end. |
+| `.scrollbar_visible(on)` | Container. Shows or hides the scrollbar while retaining wheel scrolling. Default: `true`. |
+| `.scrollbar_gutter(px)` | Container. Reserves `px` on the right edge for the scrollbar. Default: `0`. |
+| `.on_scroll(f)` | Container. Calls `f(offset)` on user-initiated scrolling (wheel or scrollbar drag), not on programmatic `signal.set`. |
+| `.on_wheel(f)` / `.on_wheel_x(f)` | Container. Calls `f(delta_px) -> bool` before scrolling; return `true` to consume the wheel event. |
+| `.wheel_to(&scroller)` | Container. Forwards wheel events received over this box to another scrollable container. |
+| `el.scroll_max()` | Container. Returns the maximum vertical scroll offset in pixels (`0` if content fits). |
+| `el.scroll_into_view(to, margin)` | Any element. Scrolls the nearest scrollable ancestor to bring `el` into view. Returns `bool`. |
+| `.scroll_into_view_when(on, to, margin)` | Any element. Scrolls into view whenever `on()` becomes `true` (and initially if `true`). |
+| `el.scroll_child_into_view(index, to, margin)` | Container. Scrolls child `index` into view (supports unbuilt `.each_lazy` rows). |
+
+`ScrollTo` variants: `ScrollTo::Start`, `ScrollTo::Center`, `ScrollTo::Nearest`.
+
+`ScrollX` has public `i32` fields `at`, `view`, and `content`, and methods `max()`, `moved(by)`, and `fade(px)` (which returns an `EdgeFade`).
+
+## Geometry and measurement
+
+| API | Description |
+| --- | --- |
+| `el.rect()` | Returns the last laid-out `Rect` in window pixels (all zeros before first layout). Not a signal. |
+| `el.child_rect(index)` | Returns `Option<Rect>` for child `index` of a `row` or `column`. |
+| `.on_size(f)` | Container. Calls `f(w, h)` after initial layout and whenever the container's size changes. |
+| `el.hidden()` | Returns `true` if this element's own `.visible` or `.shown` is currently `false`. |
+| `Rect { x, y, w, h }` | Window-space rectangle. Methods: `contains(x, y)`, `inflate(n)`, `intersect(o)`, `union(o)`, `area()`, `contains_rect(inner)`, `covers(inner)`, `difference(cut, emit)`. |

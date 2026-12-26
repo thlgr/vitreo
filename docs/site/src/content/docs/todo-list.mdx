@@ -1,0 +1,329 @@
+---
+title: "Tutorial: Build a to-do app"
+description: "Build a complete desktop to-do application in Rust with text input, keyed lists, derived counters, and automatic file persistence."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Build a complete desktop to-do application in Rust with text input, keyed lists, derived counters, and automatic file persistence.</p>
+
+## Prerequisites
+
+Create a new binary project named `todo` with `vitreo` added to `Cargo.toml`, following the setup steps in the [Quick start](../first-window/). All code in this tutorial goes into `src/main.rs`.
+
+## 1. Set up the window and text input
+
+Start with a `draft` signal bound to an `input` element inside a padded `column`:
+
+<div class="vitreo-pair tall">
+
+```rust
+use vitreo::*;
+
+fn app() -> Element {
+    let draft = signal(String::new());
+    column([
+        label("To do").font_size(24),
+        input("draft", draft, "What needs doing?"),
+    ])
+    .padding(20)
+    .gap(12)
+}
+
+fn main() -> std::io::Result<()> {
+    vitreo::run(Window::new("To do", [340, 420]), app)
+}
+```
+
+<WindowShot src="../img/todo-start.png" alt={"A window with a To do heading and a dark text input field"} width={340} height={130} />
+
+</div>
+
+Run the app with `cargo run` and type into the field. The `input` element synchronizes its contents directly with the `draft` signal.
+
+## 2. Define the task model and render a list
+
+Define a `Task` struct above `app`. Each task carries a stable `id` so vitreo can identify individual rows when the list changes:
+
+```rust
+#[derive(Clone, PartialEq)]
+struct Task {
+    id: u32,
+    title: String,
+    done: bool,
+}
+```
+
+Store a `Vec<Task>` in a signal and render it with `.each(items, key, view)`:
+
+<div class="vitreo-pair tall">
+
+```rust
+fn app() -> Element {
+    let draft = signal(String::new());
+    let tasks = signal(vec![
+        Task { id: 1, title: "Water the plants".into(), done: false },
+        Task { id: 2, title: "Call Ana".into(), done: true },
+    ]);
+
+    column([
+        label("To do").font_size(24),
+        input("draft", draft, "What needs doing?"),
+        column([]).gap(8).each(move || tasks.get(), |task| task.id, task_row),
+    ])
+    .padding(20)
+    .gap(12)
+}
+
+fn task_row(task: &Task) -> Element {
+    row([label(&task.title)]).padding(12).background(0x848B96).background_alpha(0.14).radius(9)
+}
+```
+
+<WindowShot src="../img/todo-list.png" alt={"The window displaying two task items below the text input"} width={340} height={228} />
+
+</div>
+
+Run the app to verify that both initial tasks appear below the input field.
+
+## 3. Add tasks on Enter
+
+Attach an `.on_submit` handler to the `input` element. When the user presses Enter, validate the draft text, append a new `Task` via `tasks.update(...)`, increment the ID counter, and clear the input:
+
+<div class="vitreo-pair tall">
+
+```rust
+fn app() -> Element {
+    let draft = signal(String::new());
+    let tasks = signal(Vec::<Task>::new());
+    let next = signal(1);
+
+    let add = move || {
+        let title = draft.get();
+        if title.trim().is_empty() {
+            return;
+        }
+        tasks.update(|list| list.push(Task { id: next.get(), title, done: false }));
+        next.set(next.get() + 1);
+        draft.set(String::new());
+    };
+
+    column([
+        label("To do").font_size(24),
+        input("draft", draft, "What needs doing?").on_submit(add),
+        column([]).gap(8).each(move || tasks.get(), |task| task.id, task_row),
+    ])
+    .padding(20)
+    .gap(12)
+}
+```
+
+<WindowShot src="../img/todo-add.png" alt={"The list showing Buy bread and Fix the bike added via the text input"} width={340} height={228} />
+
+</div>
+
+Type a task title and press Enter. The new row appears in the list immediately and the input clears for the next entry.
+
+## 4. Toggle and remove tasks
+
+This step takes its icons from the `iconify` crate (see [Icons by name](../pictures/#icons-by-name)). Add it to `Cargo.toml`:
+
+```toml
+[dependencies]
+iconify = "0.3"
+```
+
+Update `task_row` to accept the `tasks` signal so each row can toggle its completion state on click and delete itself via a remove button:
+
+```rust
+fn task_row(task: &Task, tasks: Signal<Vec<Task>>) -> Element {
+    let id = task.id;
+    let title = if task.done {
+        row([svg(iconify::svg!("lucide:circle-check-big"), 18, 18), label(&task.title).strike()]).color(0x848B96)
+    } else {
+        row([svg(iconify::svg!("lucide:circle"), 18, 18), label(&task.title)])
+    };
+
+    let toggle = move || tasks.update(|list| {
+        for task in list.iter_mut().filter(|task| task.id == id) {
+            task.done = !task.done;
+        }
+    });
+    let remove = move || tasks.update(|list| list.retain(|task| task.id != id));
+
+    row([
+        title.gap(10).items_center().flex(1).padding(12).cursor(Cursor::Pointer).on_click(toggle),
+        button("", remove).icon(iconify::svg!("lucide:x")).aria_label("Remove").color(0x848B96).background_alpha(0.0),
+    ])
+    .items_center()
+    .background(0x848B96)
+    .background_alpha(0.14)
+    .radius(9)
+}
+```
+
+Pass `tasks` into `task_row` from the `.each(...)` closure in `app`:
+
+<div class="vitreo-pair tall">
+
+```rust
+column([]).gap(8).each(move || tasks.get(), |task| task.id, move |task| task_row(task, tasks)),
+```
+
+<WindowShot src="../img/todo-tick.png" alt={"Buy bread crossed out in muted gray above the active task Fix the bike"} width={340} height={228} />
+
+</div>
+
+Clicking a task toggles its checkmark and strikethrough style; clicking **×** removes it from `tasks`.
+
+## 5. Display a derived counter
+
+Add a reactive `text` element below the list to show the number of remaining tasks. Using `tasks.with(...)` inspects the `Vec<Task>` by reference without cloning it:
+
+```rust
+text(move || {
+    let left = tasks.with(|list| list.iter().filter(|task| !task.done).count());
+    format!("{left} left to do")
+})
+.color(0xA7AEB9)
+```
+
+Because the closure reads `tasks`, the counter recalculates automatically whenever a task is added, toggled, or removed.
+
+## 6. Persist tasks to disk
+
+Add two helper functions to serialize and deserialize tasks from `tasks.txt`:
+
+```rust
+fn save(tasks: &[Task]) {
+    let mut text = String::new();
+    for task in tasks {
+        text += if task.done { "x " } else { "- " };
+        text += &task.title;
+        text += "\n";
+    }
+    let _ = std::fs::write("tasks.txt", text);
+}
+
+fn load() -> Vec<Task> {
+    let text = std::fs::read_to_string("tasks.txt").unwrap_or_default();
+    text.lines()
+        .filter(|line| line.starts_with("x ") || line.starts_with("- "))
+        .enumerate()
+        .map(|(at, line)| Task { id: at as u32, title: line[2..].to_string(), done: line.starts_with('x') })
+        .collect()
+}
+```
+
+Initialize `tasks` from `load()`, start `next` at the loaded count, and register a `watch` effect to persist every change automatically:
+
+```rust
+let tasks = signal(load());
+let next = signal(tasks.with(|list| list.len() as u32));
+watch(move || tasks.get(), |list| save(&list)).forever();
+```
+
+Restart the application after adding a few items—your task list is restored from `tasks.txt`.
+
+## Complete source code
+
+<details>
+<summary>View complete src/main.rs</summary>
+
+```rust
+use vitreo::*;
+
+#[derive(Clone, PartialEq)]
+struct Task {
+    id: u32,
+    title: String,
+    done: bool,
+}
+
+fn app() -> Element {
+    let draft = signal(String::new());
+    let tasks = signal(load());
+    let next = signal(tasks.with(|list| list.len() as u32));
+    watch(move || tasks.get(), |list| save(&list)).forever();
+
+    let add = move || {
+        let title = draft.get();
+        if title.trim().is_empty() {
+            return;
+        }
+        tasks.update(|list| list.push(Task { id: next.get(), title, done: false }));
+        next.set(next.get() + 1);
+        draft.set(String::new());
+    };
+
+    column([
+        label("To do").font_size(24),
+        input("draft", draft, "What needs doing?").on_submit(add),
+        column([]).gap(8).each(move || tasks.get(), |task| task.id, move |task| task_row(task, tasks)),
+        text(move || {
+            let left = tasks.with(|list| list.iter().filter(|task| !task.done).count());
+            format!("{left} left to do")
+        })
+        .color(0xA7AEB9),
+    ])
+    .padding(20)
+    .gap(12)
+}
+
+fn task_row(task: &Task, tasks: Signal<Vec<Task>>) -> Element {
+    let id = task.id;
+    let title = if task.done {
+        row([svg(iconify::svg!("lucide:circle-check-big"), 18, 18), label(&task.title).strike()]).color(0x848B96)
+    } else {
+        row([svg(iconify::svg!("lucide:circle"), 18, 18), label(&task.title)])
+    };
+
+    let toggle = move || tasks.update(|list| {
+        for task in list.iter_mut().filter(|task| task.id == id) {
+            task.done = !task.done;
+        }
+    });
+    let remove = move || tasks.update(|list| list.retain(|task| task.id != id));
+
+    row([
+        title.gap(10).items_center().flex(1).padding(12).cursor(Cursor::Pointer).on_click(toggle),
+        button("", remove).icon(iconify::svg!("lucide:x")).aria_label("Remove").color(0x848B96).background_alpha(0.0),
+    ])
+    .items_center()
+    .background(0x848B96)
+    .background_alpha(0.14)
+    .radius(9)
+}
+
+fn save(tasks: &[Task]) {
+    let mut text = String::new();
+    for task in tasks {
+        text += if task.done { "x " } else { "- " };
+        text += &task.title;
+        text += "\n";
+    }
+    let _ = std::fs::write("tasks.txt", text);
+}
+
+fn load() -> Vec<Task> {
+    let text = std::fs::read_to_string("tasks.txt").unwrap_or_default();
+    text.lines()
+        .filter(|line| line.starts_with("x ") || line.starts_with("- "))
+        .enumerate()
+        .map(|(at, line)| Task { id: at as u32, title: line[2..].to_string(), done: line.starts_with('x') })
+        .collect()
+}
+
+fn main() -> std::io::Result<()> {
+    vitreo::run(Window::new("To do", [340, 420]), app)
+}
+```
+
+</details>
+
+## Next steps
+
+- Learn how `.each` reconciles rows by key in [Lists and keys](../keys/).
+- Customize colors, hover states, borders, and shadows in [Styling](../style/).
+- Add scrolling and virtualization for large collections in [Lists and scrolling](../lists/).

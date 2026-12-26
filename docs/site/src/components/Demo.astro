@@ -1,0 +1,79 @@
+---
+import { Code } from '@astrojs/starlight/components';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+
+interface Props {
+  name: string;
+  code?: string;
+}
+const { name, code } = Astro.props;
+
+// Every window keeps the size it is given here, whatever happens in it.
+const SIZES: Record<string, [number, number]> = {
+  hero: [200, 96],
+  signals: [200, 266],
+  repaint: [530, 152],
+  layout: [390, 548],
+  keys: [336, 326],
+  lazy: [336, 332],
+  easing: [320, 224],
+};
+const [width, height] = SIZES[name];
+const size = `--w: ${width}px; --h: ${height}px`;
+// A new build has a new address: a browser may go on using a file it already has.
+const build = createHash('sha256').update(readFileSync('public/wasm/vitreo_docs_demos_bg.wasm')).digest('hex').slice(0, 12);
+---
+<div class="vitreo-demo not-content" data-demo={name} data-build={build} style={size}>
+  {code ? (
+    <div class="vitreo-pair">
+      <Code code={code} lang="rust" />
+      <div class="vitreo-window">
+        <div class="vitreo-titlebar" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </div>
+        <div class="vitreo-wasm-host"></div>
+      </div>
+    </div>
+  ) : (
+    <div class="vitreo-window">
+      <div class="vitreo-titlebar" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </div>
+      <div class="vitreo-wasm-host"></div>
+    </div>
+  )}
+</div>
+
+<script>
+  let wasmReady: Promise<any> | null = null;
+
+  const wasm = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/wasm`;
+
+  function loadVitreoWasm(build: string) {
+    if (!wasmReady) {
+      wasmReady = (async () => {
+        const mod = await import(/* @vite-ignore */ `${wasm}/vitreo_docs_demos.js?${build}`);
+        await mod.default(`${wasm}/vitreo_docs_demos_bg.wasm?${build}`);
+        return mod;
+      })();
+    }
+    return wasmReady;
+  }
+
+  async function bootDemos() {
+    const demos = [...document.querySelectorAll<HTMLElement>('.vitreo-demo')].filter(
+      (d) => !d.dataset.ready
+    );
+    if (!demos.length) return;
+    const mod = await loadVitreoWasm(demos[0].dataset.build ?? '');
+    for (const demo of demos) {
+      demo.dataset.ready = '1';
+      const host = demo.querySelector<HTMLElement>('.vitreo-wasm-host');
+      if (!host) continue;
+      mod.mount_demo(demo.dataset.demo ?? '', host);
+    }
+  }
+
+  bootDemos();
+</script>

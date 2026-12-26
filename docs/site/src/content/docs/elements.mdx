@@ -1,0 +1,131 @@
+---
+title: "Elements"
+description: "API reference for all constructors that create an Element, including layout containers, text and form controls, media, reactive wrappers, and custom drawing utilities."
+---
+
+
+<p class="vitreo-lead">API reference for all constructors that create an `Element`, including layout containers, text and form controls, media, reactive wrappers, and custom drawing utilities.</p>
+
+## Layout containers
+
+| Constructor | Description |
+| --- | --- |
+| `column(children)` | Arranges children vertically from top to bottom. Accepts an array, `Vec`, or any `IntoIterator<Item = Element>`. `column([])` creates an empty box. |
+| `row(children)` | Arranges children horizontally from left to right. Accepts any `IntoIterator<Item = Element>`. |
+
+## Text and controls
+
+| Constructor | Description |
+| --- | --- |
+| `label(text)` | Static text (`impl Into<String>`). Defaults: 15 px, weight 400, `Face::Ui`, single line (`NoWrap`). |
+| `text(closure)` | Reactive text (`FnMut() -> String`). Re-evaluates whenever any tracked signal read inside the closure changes. |
+| `rich(spans)` | Static rich text taking a `Vec<Span>`. Wraps by default (`WhiteSpace::Normal`). |
+| `rich_text(closure)` | Reactive rich text (`FnMut() -> Vec<Span>`). |
+| `button(label, on_click)` | Clickable element with fixed label text. Comes in the [default look](../style/#the-default-look): a 36 px bar with 14 px horizontal and 8 px vertical padding, and a pointer (hand) cursor. |
+| `input(key, value, placeholder)` | Editable text field. `value` accepts an initial string or a `Signal<String>`. Comes in the [default look](../style/#the-default-look), with 12 px horizontal and 8 px vertical padding and a ring while focused. |
+| `slider(min, max, value, on_release)` | Horizontal integer slider (`i32`). Panics if `min > max`. Chain `.on_slide(\|v\| …)` for live updates while dragging. Drawn as a 36 px bar filled up to its value; `.slider_thumb` turns it into a thin track with a thumb. |
+| `checkbox(label, on)` | Bar with a check mark that shows and turns over the `Signal<bool>` `on`. Fills the width of a column. |
+| `switch(label, on)` | The same as `checkbox` with a sliding knob, for what takes effect at once. |
+| `tabs(at, pages)` | Row of tabs over the page chosen. `at` is a `Signal<usize>`; `pages` are `(name, element)` pairs. Every page is built once and keeps its state while hidden. |
+| `menu(name, entries)` | Button that opens a list of `item(name, run)` entries. See [Menus](../popups/#menus). |
+| `dialog(open, title, body, buttons)` | Panel over the window while the `Signal<bool>` `open` is `true`. See [Dialogs](../popups/#dialogs). |
+
+## Media and vector graphics
+
+| Constructor | Description |
+| --- | --- |
+| `img(path)` | Loads an image (`ImageSource`: path, bytes, etc.; supports PNG, JPEG, BMP, WebP, GIF first frame, and SVG) on a background thread. Requires the `images` feature (enabled by default). |
+| `image(path, max_width)` | Equivalent to `img`, constraining width to at most `max_width` pixels. Additional image methods are provided by `ImageExt`. |
+| `svg(picture, w, h)` | Monochrome vector icon (`Svg`) rendered at `w` by `h` pixels using the current `.color`. |
+
+### `Svg` constructors and helpers
+
+| API | Description |
+| --- | --- |
+| `Svg::tag(markup)` | Creates a picture from a whole `<svg>` tag (`const fn`). `svg` and `.icon` also take the tag itself, a `&'static str` or a `String`. |
+| `.icon(picture)` | Puts a picture before the label of a `button`. With an empty label, the button is the icon alone. |
+| `Svg::stroked(view, width, paths)` | Creates a stroked icon (`const fn`). `view` is `[x, y, w, h]`; `paths` is `&'static [&'static str]` of SVG `d` path strings. |
+| `Svg::filled(view, rule, paths)` | Creates a filled icon (`const fn`). `rule` is `svg::FillRule::NonZero` or `EvenOdd`. |
+| `icon.draw(rect, color)` | Draws the `Svg` inside a `canvas` closure or `Widget::paint`. |
+| `icon.coverage(w, h, degrees)` | Rasterizes the icon to a `Vec<f32>` of pixel coverage values (`0.0..=1.0`). |
+| `svg::path_points(d, tolerance)` | Converts an SVG path string into polyline points and closed flags. |
+
+### Image helpers
+
+| API | Description |
+| --- | --- |
+| `.object_fit(fit)` | Sets image scaling on `img`: `ImageFit::Fill` (stretch), `ImageFit::Contain` (fit whole image), or `ImageFit::Cover` (fill and crop). |
+| `.mask_image()` | Uses the image's alpha channel as a stencil painted in the current `.color` (on `img`). |
+| `.invert(amount)` | Inverts image colors (`0.0` to `1.0`, plain value or closure; on `img`). |
+| `.max_w_full()` | Preserves natural image size up to the available width (on `img`). |
+| `image_size(path)` | Returns `Option<(u32, u32)>` once the image has been probed. Not a signal. |
+| `image_failed(path)` | Returns `true` if loading `path` failed. Not a signal. |
+| `image_rgba(path)` | Decodes `path` synchronously into `Option<(u32, u32, Vec<u8>)>`. |
+
+## Reactive wrappers
+
+| Constructor | Description |
+| --- | --- |
+| `reactive(closure)` | Rebuilds its child element from scratch whenever a tracked signal read inside the closure changes. |
+| `once(build)` | Builds an element once outside signal tracking so a `reactive` closure can reuse it. |
+| `guarded(key, view, fallback)` | Error boundary that renders `fallback(message)` if building or updating `view` panics, and retries when `key()` changes. |
+
+## Custom drawing
+
+Custom elements and imperative drawing helpers for use inside `canvas` closures or `Widget::paint`. Coordinates are in window pixels (offset from `r.x` and `r.y`).
+
+| Constructor | Description |
+| --- | --- |
+| `canvas(w, h, draw)` | Custom drawing box with natural size `w` by `h`. `draw(Rect)` runs during paint and does not track signals. |
+| `widget(w, h, instance)` | Custom box backed by a `Widget` trait implementation (`paint`, `place`, `scroll_copy_safe`). |
+
+### Shapes in `vitreo::raster`
+
+| Function | Description |
+| --- | --- |
+| `raster::fill(r, color)` | Draws a solid rectangle. |
+| `raster::fill_alpha(r, color, alpha)` | Draws a translucent rectangle (`alpha` in `0.0..=1.0`). |
+| `raster::fill_rounded(r, color, radius)` | Draws a rounded rectangle. |
+| `raster::fill_rounded_alpha(r, color, alpha, radius)` | Draws a translucent rounded rectangle (`alpha` before `radius`). |
+| `raster::stroke_rounded(r, color, radius, width)` | Draws an inner outline inside `r` (`radius` before `width`). |
+| `raster::stroke_rounded_alpha(r, color, alpha, radius, width)` | Draws a translucent inner outline inside `r`. |
+| `raster::stroke_broken(r, color, radius, width, dotted)` | Draws a dashed (`false`) or dotted (`true`) outline. |
+| `raster::fill_broken(strip, color, width, dotted)` | Draws a dashed or dotted line along the longer axis of `strip`. |
+| `raster::fill_wedge(r, a0, a1, color)` | Draws a pie slice within the circle inscribed in `r`. Angles are in radians (`0` at 3 o'clock, clockwise), at most half a turn per call. |
+| `raster::fill_linear(r, &gradient, alpha, radius)` | Draws a linear gradient. |
+| `raster::fill_radial(r, area, gradient, alpha, radius)` | Draws a radial gradient fitted to `area` and clipped to `r`. |
+| `raster::fill_radial_stops(r, area, radius, stops)` | Draws a multi-stop radial gradient (`&[(pos, color, alpha)]`). |
+| `raster::box_shadow(r, radius, shadow)` | Draws a single `Shadow` layer. |
+| `raster::fill_shadow(r, color, alpha, blur, radius, dx, dy)` | Draws a soft drop shadow. |
+| `raster::backdrop_blur(r, blur, radius)` | Blurs the pixels already rendered behind `r`. |
+| `raster::with_rounded_clip(r, radius, draw)` | Clips drawing performed inside `draw` to a rounded rectangle. |
+| `raster::blur_support(blur)` | Returns the pixel reach of a blur with radius `blur`. |
+| `raster::shadow_shape(r, radius, offset, spread, inset)` | Computes the pre-blur `(Rect, radius)` for a shadow. |
+
+### Text and clipping in `vitreo::win`
+
+| Function | Description |
+| --- | --- |
+| `win::draw_text(s, x, y, size, weight, color)` | Draws a single line of text in `Face::Ui`. |
+| `win::draw_text_face(s, x, y, size, weight, italic, strike, face, color)` | Draws a single line of text with full font styling. |
+| `win::measure_text(s, size, weight)` | Returns `(w, h)` of a single line in `Face::Ui`. |
+| `win::measure_text_face(s, size, weight, italic, strike, face)` | Measures a single line with full font styling. |
+| `win::measure_text_spaced(s, size, weight, italic, strike, face, spacing)` | Measures a single line with letter spacing. |
+| `win::underline_metrics(size, weight, italic, face)` | Returns `(offset_y, thickness)` for an underline. |
+| `win::text_mask(s, size, weight, face)` | Rasterizes a single line to `Option<(w, h, Vec<u8>)>`. |
+| `win::with_raster_clip(r, draw)` | Clips drawing performed inside `draw` to `r`. |
+| `win::push_clip(r)` / `win::pop_clip()` | Pushes or pops a clip rectangle (intersected with enclosing clips). |
+| `win::current_clip(r)` | Intersects `r` with the active clip stack. |
+| `win::draw_cached_image(id, r, tint, invert, provide)` | Draws a GPU-cached premultiplied `0xAARRGGBB` bitmap under `id`. |
+| `win::has_cached_image(id, size)` | Returns `true` if `id` is already cached at `size`. |
+
+### Vector paths and pixel surfaces
+
+| API | Description |
+| --- | --- |
+| `VectorPath::new()` / `VectorPath::rect(x, y, w, h)` | Creates an empty vector path or a rectangle path. |
+| `path.move_to(x, y)` / `line_to(x, y)` / `cubic_to(c1x, c1y, c2x, c2y, x, y)` / `close()` | Adds lines, cubic Bézier curves, and closes the current subpath. |
+| `VectorCanvas::new(w, h)` | Offscreen anti-aliased RGBA canvas (`width`, `height`, `clear`, `fill`, `stroke`, `pixels`). |
+| `PixelSurface::default()` | Holds premultiplied `0xAARRGGBB` pixels (`set_pixels(w, h, pixels)` and `draw(bounds)`). |
+
+For practical usage examples, see [Images, icons, and canvas](../pictures/).

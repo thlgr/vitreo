@@ -1,0 +1,95 @@
+---
+title: "Local row state"
+description: "local creates reactive signals scoped to a dynamic builder closure, preserving state across rebuilds and automatically reclaiming storage when the scope is removed."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">`local` creates reactive signals scoped to a dynamic builder closure, preserving state across rebuilds and automatically reclaiming storage when the scope is removed.</p>
+
+<div class="vitreo-pair tall">
+
+```rust
+let names = signal(vec!["Ana", "Rui", "Eva"]);
+column([]).each(move || names.get(), |name| *name, |name| {
+    let name = name.to_string();
+    let picked = local(false);
+    text(move || format!("{} {}", if picked.get() { "●" } else { "○" }, name))
+        .padding(8)
+        .on_click(move || picked.set(!picked.get()))
+})
+```
+
+<WindowShot src="../img/local-picked.png" alt={"List of three names with selection dots; the first two are filled"} width={260} height={120} />
+
+</div>
+
+Each row gets an independent `picked` signal. Clicking a row toggles only that row's indicator, and removing the row drops its local state automatically.
+
+## Why use local instead of signal
+
+Signals created with `signal(...)` live for the lifetime of the program (see [Signals](../signals/)). Calling `signal` inside a dynamic row builder causes two bugs:
+
+- **State loss**: Every rebuild allocates a fresh signal, resetting interactive state.
+- **Unbounded memory**: Removed rows leak their signals permanently.
+
+`local` binds to its enclosing builder scope. On subsequent runs of the same closure, `local(false)` returns the existing signal with its current value (ignoring the initial value after the first run). When the row is removed, its slot is cleared and recycled for future scopes.
+
+## Supported scopes
+
+`local` works inside any builder closure that can re-run: `.each` row builders, `reactive`, and `.bind`.
+
+```rust
+let theme = signal(0x89B4FA);
+reactive(move || {
+    let open = local(true);
+    column([
+        button("Details", move || open.set(!open.get())),
+        label("Here they are").visible(move || open.get()),
+    ])
+    .background(theme.get())
+})
+```
+
+When `theme` changes and the `reactive` closure rebuilds its subtree, `open` preserves its current value. Called outside a dynamic builder scope (such as directly inside `app`), `local` behaves identically to `signal`.
+
+## Call-site identity
+
+vitreo matches `local` slots across rebuilds using their source location (call site) and call order at that location. You can declare multiple `local` signals in one closure and place them inside `if` branches without collisions.
+
+If a rebuild skips a branch containing a `local`, that slot is released and re-initialized the next time the branch executes.
+
+:::caution
+Do not call `local` inside a `for` loop. Because every iteration shares the same call site, removing the first item shifts all subsequent iterations onto their neighbors' slots. Use `.each` so each item gets its own scope.
+:::
+
+## Scope safety
+
+:::caution
+Do not let a `local` handle escape its owning row (for example, by capturing it in a long-lived `Timer`). Once the row is removed, its storage slot may be recycled by another row, allowing the escaped handle to mutate unrelated state.
+:::
+
+If state needs to be accessed outside the row, store it in a top-level `signal` or in the list's item data.
+
+## Preserving subtrees with once
+
+While `local` preserves a value, `once` preserves an entire constructed `Element` subtree—and its `local` signals—across `reactive` rebuilds. This is useful for views such as settings panels that open and close repeatedly:
+
+```rust
+let open = signal(false);
+let mut page = None;
+reactive(move || {
+    if !open.get() {
+        return label("Home");
+    }
+    page.get_or_insert_with(|| once(settings)).clone()
+})
+```
+
+The first time `open` becomes `true`, `settings` builds the page. Subsequent toggles return the cached element with its `local` state intact.
+
+## Next steps
+
+- Review global signal semantics in [Signals](../signals/).
+- Learn how keyed rows preserve identity in [Lists and keys](../keys/).

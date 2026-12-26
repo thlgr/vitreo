@@ -1,0 +1,85 @@
+---
+title: "Update cycle"
+description: "vitreo is event-driven: input handlers mark affected reactive scopes dirty, and a single frame pass updates closures, recalculates layout if needed, and repaints only changed regions."
+---
+
+import Demo from '../../components/Demo.astro';
+
+
+<p class="vitreo-lead">vitreo is event-driven: input handlers mark affected reactive scopes dirty, and a single frame pass updates closures, recalculates layout if needed, and repaints only changed regions.</p>
+
+<Demo name="repaint" />
+
+## From input to screen
+
+When you click a button, vitreo executes a six-step pipeline before returning to idle:
+
+1. **Event dispatch**: The OS reports the pointer position. vitreo hit-tests the target and runs its handler (see [Event propagation](../events/)).
+2. **Dirty marking**: Each `signal.set()` stores the new value immediately and marks subscribed closures as dirty without running them yet.
+3. **Closure execution**: Once the handler finishes, vitreo begins a frame pass, descending dirty branches top-down and running marked closures.
+4. **Incremental layout**: If any element's dimensions changed, vitreo re-measures affected containers. Paint-only changes skip this step.
+5. **Partial repaint**: Only the damaged rectangles are redrawn.
+6. **Present and idle**: The updated pixels are presented to the screen, and the event loop sleeps until the next event.
+
+## Deferred execution and batching
+
+Reactive closures run after your handler completes rather than inside each `set()` call:
+
+```rust
+let (goals, misses) = (signal(3), signal(5));
+column([
+    text(move || format!("{} in, {} out", goals.get(), misses.get())),
+    button("New game", move || {
+        goals.set(0);
+        misses.set(0);
+    }),
+])
+```
+
+Deferring execution prevents intermediate glitches (such as briefly displaying `"0 in, 5 out"`) and batches any number of signal writes within a handler into a single reactive pass. The underlying value itself updates synchronously, so calling `get()` on the next line returns the new value immediately.
+
+## Dirty-flag propagation and culling
+
+Every element holds a reference to its parent. Marking a closure dirty also sets a dirty flag on every ancestor container up to the window root.
+
+During the frame pass, vitreo descends only into marked containers and skips clean subtrees without inspecting them. Even in a window with 10,000 elements, a localized change traverses only the path to the modified node.
+
+Hidden subtrees (`.visible(move || false)`) act as traversal barriers: dirty flags accumulate without running closures, and are reconciled before the subtree becomes visible again.
+
+## Layout invalidation
+
+Paint-only updates—such as changing a background color, text color, or text whose dimensions are unchanged—do not trigger layout.
+
+When a change alters an element's size (for example, `"9"` becoming `"10"`), vitreo invalidates layout along the ancestor chain. Unchanged containers receiving the same constraints return their cached dimensions immediately without descending into their children. See [Layout model](../layout/).
+
+## Damage tracking and partial repaint
+
+Every changed element records both its previous and current bounding rectangles. Adjacent or overlapping rectangles merge into dirty regions, and vitreo redraws only the pixels within those regions—including underlying backgrounds and overlapping shadows from neighboring boxes.
+
+The rest of the framebuffer remains untouched, so repaint cost scales with the size of the edit rather than the size of the window.
+
+## Idle behavior
+
+vitreo does not run a continuous 60 Hz polling loop. When no work is pending, the app sleeps and wakes only for user input, a `Timer`, an active animation, or a background thread calling `win::wake`.
+
+## Frame phase order
+
+Each frame executes phases in a fixed order:
+
+1. Dirty [`watch`](../watching/) callbacks.
+2. Marked reactive closures, top-down.
+3. Layout measurement and placement (if invalidated).
+4. Virtualized list row creation (`.each_lazy` rows entering the viewport).
+5. Hover re-sampling (`.on_hover` fires if content moved under a stationary pointer).
+6. Painting and presentation.
+
+:::note
+Two practical consequences of this order:
+- **Querying layout from a `watch`**: Watches run before layout, so geometry queries return the previous frame's positions. Wrap post-layout reads in `win::defer(|| ...)` to run after the frame finishes.
+- **Mutating signals in UI closures**: Avoid calling `signal.set()` inside reactive UI closures; elements earlier in the traversal will not see the write until a later frame. Use `watch` when one state change must drive another.
+:::
+
+## Next steps
+
+- Learn how pointer and keyboard events reach handlers in [Event propagation](../events/).
+- Explore how sizing and layout caching work in [Layout model](../layout/).

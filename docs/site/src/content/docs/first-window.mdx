@@ -1,0 +1,151 @@
+---
+title: "Quick start"
+description: "Create a new Rust project, render a desktop window with vitreo, and wire up reactive state with signals in a few minutes."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Create a new Rust project, render a desktop window with vitreo, and wire up reactive state with signals in a few minutes.</p>
+
+## Prerequisites
+
+- **Rust toolchain**: Install Rust and Cargo from [rustup.rs](https://rustup.rs).
+- **vitreo source**: A local copy of the `vitreo` repository on disk.
+- **Operating system**: Windows with a Direct3D 11-capable GPU (for the default renderer).
+
+## 1. Create a new project
+
+Open a terminal in the parent directory next to your `vitreo` checkout and create a new binary crate:
+
+```powershell
+cargo new hello
+cd hello
+```
+
+Add `vitreo` as a path dependency in `Cargo.toml`:
+
+```toml
+[dependencies]
+vitreo = { path = "../vitreo" }
+```
+
+Adjust the relative path if your `vitreo` directory is located elsewhere.
+
+## 2. Render a window
+
+Replace the contents of `src/main.rs` with a minimal application that returns a single static `label`:
+
+<div class="vitreo-pair tall">
+
+```rust
+use vitreo::*;
+
+fn app() -> Element {
+    label("Hello")
+}
+
+fn main() -> std::io::Result<()> {
+    vitreo::run(Window::new("My first window", [320, 120]), app)
+}
+```
+
+<WindowShot src="../img/first-hello.png" alt={"A dark window displaying the text Hello in the top-left corner"} width={320} height={120} />
+
+</div>
+
+Build and run the application:
+
+```powershell
+cargo run
+```
+
+The first build compiles `vitreo` and its platform plugins, then opens a native window titled **My first window**.
+
+## 3. Compose elements in a container
+
+Close the window and update `app` to stack a `label` and a `button` vertically inside a `column`:
+
+<div class="vitreo-pair">
+
+```rust
+fn app() -> Element {
+    column([
+        label("Hello"),
+        button("Press me", || println!("Ouch")),
+    ])
+}
+```
+
+<WindowShot src="../img/first-button.png" alt={"A window with the label Hello above a Press me button"} width={320} height={120} />
+
+</div>
+
+Run `cargo run` again and click **Press me**. Each click invokes the button's closure and prints `Ouch` to the terminal.
+
+`column` stacks its children vertically; `row` arranges them horizontally. Both accept any `IntoIterator<Item = Element>`, including arrays and `Vec<Element>`.
+
+## 4. Add reactive state with a signal
+
+To update the UI in response to user input, store mutable state in a `Signal`. Replace `label` with `text`, which accepts a reactive closure that automatically tracks every signal it reads:
+
+<div class="vitreo-pair tall">
+
+```rust
+fn app() -> Element {
+    let count = signal(0);
+    column([
+        text(move || count.get().to_string()),
+        button("Add one", move || count.set(count.get() + 1)),
+    ])
+}
+```
+
+<WindowShot src="../img/first-count.png" alt={"A window showing the number 3 above an Add one button"} width={320} height={120} />
+
+</div>
+
+Run the app and click **Add one**. Calling `count.set(...)` notifies only the `text` closure that read `count.get()`, updating the label without rebuilding the rest of the window.
+
+:::note
+`Signal<T>` implements `Copy`, so you can move `count` into both the `text` closure and the `button` click handler without calling `.clone()`.
+:::
+
+## 5. Style and center the layout
+
+Apply chainable styling and layout methods to add spacing, center the content, and customize the typography and button appearance:
+
+<div class="vitreo-pair tall">
+
+```rust
+fn app() -> Element {
+    let count = signal(0);
+    column([
+        text(move || count.get().to_string()).font_size(40),
+        button("Add one", move || count.set(count.get() + 1))
+            .background(0x89B4FA)
+            .color(0x11111B)
+            .radius(8),
+    ])
+    .gap(12)
+    .items_center()
+    .justify_center()
+}
+```
+
+<WindowShot src="../img/first-done.png" alt={"A window with a large 3 centered above a rounded blue Add one button"} width={320} height={180} />
+
+</div>
+
+Each method configures a single layout or visual property:
+
+- **`.gap(12)`**: Inserts 12 pixels of space between adjacent children.
+- **`.items_center()`** and **`.justify_center()`**: Center the children along both axes of the column.
+- **`.background(0x89B4FA)`** and **`.color(0x11111B)`**: Set RGB hex colors for the button fill and text.
+- **`.radius(8)`**: Rounds the button corners with an 8-pixel radius.
+
+## Next steps
+
+- Build a complete interactive application with lists, inputs, and persistence in [Tutorial: Build a to-do app](../todo-list/).
+- Learn how dependency tracking and batching work in [Signals](../signals/).
+- Explore how vitreo constructs and updates the UI tree in [Run-once execution](../run-once/).

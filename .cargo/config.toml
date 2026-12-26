@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+# winmm: timeBeginPeriod gives the animation a 1ms timer resolution
+rustflags = ["-C", "link-arg=-lwinmm"]

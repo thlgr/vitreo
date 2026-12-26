@@ -1,0 +1,67 @@
+---
+title: "Popups and drag-and-drop"
+description: "API reference for menus, dialogs, popovers, top-layer overlays, tooltips, mouse dragging, internal item drag-and-drop, and desktop file drops. For guides, see Menus, popups, and dialogs and Drag, drop"
+---
+
+
+<p class="vitreo-lead">API reference for menus, dialogs, popovers, top-layer overlays, tooltips, mouse dragging, internal item drag-and-drop, and desktop file drops. For guides, see [Menus, popups, and dialogs](../popups/) and [Drag, drop, and clipboard](../drag-and-drop/).</p>
+
+## Menus and dialogs
+
+| API | Description |
+| --- | --- |
+| `menu(name, entries)` | Button that opens a list of entries below it. Any element can be an entry; one with `.on_click` closes the menu as an `item` does. |
+| `item(name, run)` | Entry of a menu. Closes the menu, then calls `run`. |
+| `.hint(text)` | On an `item`. Text shown at its right, such as a shortcut. Panics on any other element. |
+| `separator()` | Thin line between groups of entries. |
+| `set_menu_style(f)` | Application-wide `Fn(Element) -> Element` hook to style the list of a menu. Call before the first `menu`. |
+| `dialog(open, title, body, buttons)` | Panel in the middle of the window, shown while the `Signal<bool>` `open` is `true`. The last button is the main one. <kbd>Esc</kbd> and the cross set `open` to `false`. |
+
+## Popovers and the top layer
+
+Both `.popover` and `.top_layer` promote the element above the window and return a hidden placeholder that must remain in the tree. Call them **last** in the method chain (after `.visible`, `.color`, `.on_click_outside`, and `.on_window_key`). Top-layer elements do not inherit `.color` from the page.
+
+| API | Description |
+| --- | --- |
+| `.popover(anchor, placement)` | Positions the element in the top layer adjacent to `anchor` (`Rect` value or closure) using `Placement`. |
+| `.top_layer()` | Positions the element in the top layer; `.abs_*` offsets are measured from the window edges (default: top-left). |
+| `Placement::new(side, align)` | Creates a popover placement (defaults: `offset: 4`, `padding: 5`). Chain `.offset(px)` and `.padding(px)`. |
+| `Side` | Variants: `Side::Top`, `Bottom`, `Left`, `Right`. Automatically flips to the opposite side if space is insufficient. |
+| `Align` | Variants: `Align::Start`, `Center`, `End` along the anchor edge. |
+| `popup::place(anchor, size, view, placement)` | Pure layout helper returning `(x, y)` for a box of `size` placed next to `anchor` within `view`. |
+
+## Tooltips
+
+| API | Description |
+| --- | --- |
+| `.tooltip(text)` | Any element. Displays `text` (plain value or `String` closure) above the element after a 600 ms hover delay (instant within 400 ms of another tooltip). Empty strings show nothing. |
+| `.tooltip_side(side, text)` | Equivalent to `.tooltip`, positioned on the specified `Side`. |
+| `.tooltip_hoverable(text)` | Equivalent to `.tooltip`, remaining open for 100 ms on leave so the pointer can move onto the tooltip. |
+| `set_tooltip_style(f)` | Application-wide `Fn(Element) -> Element` hook to style the tooltip container. Call before the first tooltip appears. |
+| `set_tooltip_line(f)` | Application-wide `Fn(&str) -> Element` hook to build each line of a tooltip. Call before the first tooltip appears. |
+| `tooltip_at(target)` | Manual tooltip for custom-drawn regions (`Option<(Rect, String)>`). Pass `None` to dismiss. |
+
+## Mouse dragging
+
+| API | Description |
+| --- | --- |
+| `.on_drag(f)` | Any element except `slider` and `input`. Calls `f(dx, dy)` with incremental deltas while the left mouse button is held. Avoid on `button` (fires click twice). |
+| `.on_drag_end(f)` | On an element with `.on_drag`. Runs `f()` when the mouse button is released or capture is lost. |
+| `dnd::was_released()` | Inside `.on_drag_end` or `.on_item_drop`: returns `true` if ended by mouse release, or `false` if interrupted. |
+
+## Internal item drag-and-drop
+
+| API | Description |
+| --- | --- |
+| `.drag_source(f)` | Any element. Calls `f() -> Option<String>` after the pointer moves 5 px with the left button held. Returning `None` cancels the drag and falls back to normal click handling. |
+| `.on_item_drop(f)` | Any element. Calls `f(String)` when a dragged item is dropped over it. Innermost target wins. |
+| `.on_drag_over(f)` | On an element with `.on_item_drop` or `.on_file_drop`. Calls `f(true)` on enter and `f(false)` on leave or drop. |
+| `dnd::dragging_item()` | Returns `true` while an internal item drag is active in this window (not tracked). |
+| `dnd::cancel()` | Cancels an active internal item drag without dropping. Does not cancel `.on_drag`. |
+
+## Desktop file drops
+
+| API | Description |
+| --- | --- |
+| `.on_file_drop(f)` | Any element. Calls `f(Vec<PathBuf>)` when files or directories are dropped from the desktop. Innermost target wins. |
+| `win::on_file_drop(f)` | Application-wide fallback `Fn(Vec<PathBuf>)` for file drops not handled by any element. Call once (cannot be removed). |

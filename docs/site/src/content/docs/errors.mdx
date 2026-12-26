@@ -1,0 +1,139 @@
+---
+title: "Error handling"
+description: "Isolate UI panics with error boundaries, capture deferred handler panics, model expected failures with Result, and diagnose startup and runtime errors."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Isolate UI panics with error boundaries, capture deferred handler panics, model expected failures with `Result`, and diagnose startup and runtime errors.</p>
+
+Wrap fallible subtrees in `guarded` to catch panics during construction or updates and render a fallback view instead of terminating the application:
+
+<div class="vitreo-pair tall">
+
+```rust
+let report = guarded(
+    || (),
+    || label(std::fs::read_to_string("report.txt").unwrap()),
+    |_| label("The report couldn't be shown.").color(0xF38BA8),
+);
+column([label("My app"), report, button("Still works", || {})]).padding(16).gap(8)
+```
+
+<WindowShot src="../img/errors-guarded.png" alt={"Application showing a red fallback message in place of the failed report alongside a working button"} width={300} height={130} />
+
+</div>
+
+`guarded` takes three closures:
+
+- **Retry key**: Re-runs the body whenever the returned value changes.
+- **Body**: Builds the guarded subtree.
+- **Fallback**: Receives the panic message and renders replacement UI if the body panics.
+
+## Retrying failed subtrees
+
+Drive the retry key closure from a signal to let users retry a failed boundary:
+
+```rust
+let tries = signal(0);
+let report = guarded(
+    move || tries.get(),
+    || label(std::fs::read_to_string("report.txt").unwrap()),
+    |message| label(format!("Didn't work: {message}")),
+);
+column([report, button("Try again", move || tries.set(tries.get() + 1))])
+```
+
+## Catching panics in deferred callbacks
+
+`guarded` only protects subtree construction and reactive updates. A panic inside a click handler, key handler, or timer terminates the process.
+
+To recover from panics triggered by user actions, move risky work into `win::defer` and register a global `on_panic` hook:
+
+<div class="vitreo-pair tall">
+
+```rust
+let problem = signal(String::new());
+on_panic(move |message, _place| problem.set(format!("Didn't work: {message}")));
+column([
+    button("Import", || win::defer(|| panic!("Oh no"))),
+    text(move || problem.get()).color(0xF38BA8),
+])
+.padding(16)
+.gap(8)
+```
+
+<WindowShot src="../img/errors-panic.png" alt={"An Import button above the red error message Didn't work: Oh no"} width={300} height={110} />
+
+</div>
+
+When `on_panic` catches a panic, the window stays open, repaints cleanly, and passes both the panic message and source location to your callback for UI reporting or log files.
+
+`on_panic` covers `win::defer`, the completion closure of `win::spawn`, and `win::on_wake`. It does **not** catch:
+
+- **Initial `app` construction**: Panics while building the root window for the first time.
+- **Background threads**: Panics inside the worker closure of `win::spawn` (the completion closure simply never runs).
+- **Repeated failures**: The fourth consecutive panic without a clean frame painted in between.
+- **Linux**: `on_panic` is not active on Linux, though `guarded` works on both platforms.
+
+:::note
+Both `guarded` and `on_panic` rely on stack unwinding. Do not set `panic = "abort"` in `Cargo.toml` if you use either mechanism.
+:::
+
+## Modeling expected failures with signals
+
+Reserve panics for bugs. For expected failures such as missing files or network errors, store a `Result` in a signal and render each state explicitly:
+
+```rust
+let notes = signal(None::<Result<String, String>>);
+let load = move || {
+    win::spawn(
+        || std::fs::read_to_string("notes.txt").map_err(|problem| problem.to_string()),
+        move |answer| notes.set(Some(answer)),
+    );
+};
+column([
+    button("Load", load),
+    text(move || match notes.get() {
+        None => "Nothing loaded yet".into(),
+        Some(Ok(text)) => text,
+        Some(Err(problem)) => format!("Couldn't read it: {problem}"),
+    }),
+])
+```
+
+## Logging startup errors without a console
+
+When building a GUI binary with `windows_subsystem = "windows"`, standard output and stderr are detached. If `vitreo::run` returns an `Err`, write it to a log file so startup failures are not silent:
+
+```rust
+use vitreo::*;
+
+fn main() {
+    if let Err(problem) = vitreo::run(Window::new("App", [420, 280]), || label("Hello")) {
+        let _ = std::fs::write("error.txt", problem.to_string());
+    }
+}
+```
+
+Common `vitreo::run` startup errors:
+
+| Error message | Cause |
+| --- | --- |
+| `no renderer` | Running on Linux without a custom renderer, or the `gpu` [feature](../crates/) is disabled. |
+| `no text engine` | The `text` feature is disabled. |
+| `invalid window dimensions or resize limits` | A dimension is `0`, or minimum dimensions exceed maximum dimensions. |
+| `the vitreo event loop is already running` | `vitreo::run` was called inside a running app. Use `vitreo::open` instead. |
+| Direct3D initialization error | No compatible Direct3D 11 graphics driver is available. |
+
+## Runtime assertion panics
+
+vitreo intentionally panics on certain API contract violations rather than failing silently:
+
+| Panic message | Cause |
+| --- | --- |
+| `each() keys must be unique` | Two list items produced the same [key](../keys/). |
+| `gap() requires a row or column` | A container-only or type-specific method was called on an incompatible element. |
+| `already mutably borrowed` | A signal was read or written inside its own `update` closure. |
+| `already borrowed` | A signal was modified inside its own `with` closure. |

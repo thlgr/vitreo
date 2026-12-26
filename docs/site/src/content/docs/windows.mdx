@@ -1,0 +1,205 @@
+---
+title: "Windows"
+description: "Configure window dimensions, custom title bars, multi-window applications, system theme integration, native file dialogs, and OS notifications in vitreo."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Configure window dimensions, custom title bars, multi-window applications, system theme integration, native file dialogs, and OS notifications in vitreo.</p>
+
+```rust
+use vitreo::*;
+
+fn main() -> std::io::Result<()> {
+    let window = Window::new("Notes", [640, 480]).min_size([320, 240]);
+    vitreo::run(window, || label("Drag my edges"))
+}
+```
+
+The dimensions passed to `Window::new` and `.min_size` specify the inner client area in logical pixels; the system title bar and borders are added outside that area.
+
+`vitreo::run` blocks until the last open window closes. Code placed after `vitreo::run` executes during shutdown, making it a reliable place to persist application state.
+
+## Size constraints
+
+Use `Window` builder methods or a [`WindowControl`](../window-reference/) handle to constrain window resizing:
+
+| Constraint | Configuration |
+| --- | --- |
+| Minimum dimensions | `.min_size([320, 240])` |
+| Maximum dimensions | `.max_size([1280, 960])` |
+| Fixed size | `.resizable(false)` |
+| Locked aspect ratio | [`WindowControl`](../window-reference/) with `set_aspect` |
+
+## Multiple windows
+
+Call `vitreo::open` from anywhere inside a running application to spawn additional windows:
+
+```rust
+let count = signal(0);
+let open = move || {
+    let window = Window::new("Counter", [240, 100]);
+    let view = move || text(move || format!("Count: {}", count.get())).padding(16);
+    vitreo::open(window, view).unwrap();
+};
+column([
+    button("Add one", move || count.set(count.get() + 1)),
+    button("Second window", open),
+])
+```
+
+Signals are shared across windows. Updating `count` in the first window immediately updates reactive closures reading it in the second window.
+
+To close windows programmatically:
+
+- **`vitreo::close()`**: Closes the active window that invoked it.
+- **`win::quit()`**: Terminates the entire application and closes all windows.
+- **`WindowControl`**: Lets one window close or control another. Create a separate `WindowControl` for each window you open.
+
+```rust
+let control = WindowControl::default();
+let note = Window::new("Note", [240, 80]).companion(true).control(&control);
+vitreo::open(note, || label("Saved").padding(16)).unwrap();
+win::after(3000, move || control.close());
+```
+
+Setting `.companion(true)` configures a lightweight auxiliary window: it stays above other windows, omits a taskbar button, does not take keyboard focus, and closes automatically when the last regular window closes.
+
+:::note
+vitreo does not provide a close-interception hook (such as a "Save changes?" confirmation). Persist user changes continuously or after `vitreo::run` returns.
+:::
+
+## Custom title bars and frameless windows
+
+Pass `.custom_titlebar(true)` to `Window` to remove the native title bar while preserving the system drop shadow, rounded corners, and resize borders:
+
+<div class="vitreo-pair tall">
+
+```rust
+let name = label("My app").padding(8).flex(1).on_pointer_down(win::begin_drag_move);
+column([
+    row([
+        name,
+        button("–", win::minimize).aria_label("Minimize").background_opt(|| None),
+        button("□", win::toggle_maximize).aria_label("Maximize").background_opt(|| None),
+        button("×", vitreo::close).aria_label("Close").background_opt(|| None),
+    ])
+    .items_center()
+    .background(0x2B2E35),
+    label("The page").padding(16),
+])
+```
+
+<WindowShot src="../img/windows-titlebar.png" alt={"Custom title bar with application name and minimize, maximize, and close buttons above page content"} width={340} height={120} />
+
+</div>
+
+Attach `win::begin_drag_move` to the title element to enable window dragging and double-click maximizing. Do not attach it to the outer row—containers receive pointer-down events before their children, which would initiate a window drag instead of clicking the close button.
+
+For completely frameless windows such as splash screens, use `.decorations(false)`.
+
+## Dynamic window titles
+
+Pair `.watch` with `win::set_title` to keep the window title synchronized with reactive state:
+
+```rust
+let unsaved = signal(false);
+button("Edit", move || unsaved.set(true)).watch(
+    move || unsaved.get(),
+    |yes| win::set_title(if yes { "Notes *" } else { "Notes" }),
+)
+```
+
+## Responsive viewport signals
+
+`win::viewport()` returns a reactive signal containing the current client dimensions. Reading it inside a closure automatically re-evaluates that closure when the window resizes:
+
+```rust
+row([
+    label("Side panel").visible(|| win::viewport().get().0 >= 700),
+    label("Page").flex(1),
+])
+```
+
+- **`win::viewport()`, `win::focused()`, `win::maximized()`**: Reactive signals that trigger updates on change.
+- **`win::size()`**: Returns a one-time snapshot of the window size without subscribing to resize events.
+
+## Light and dark
+
+`color_scheme()` tells whether the system is light or dark. Read it inside a closure and the element follows the system when it changes:
+
+```rust
+label("Follows the system").padding(12).background(|| match color_scheme() {
+    ColorScheme::Light => 0xE3EDFB,
+    ColorScheme::Dark => 0x1E3A5F,
+})
+```
+
+It works on Windows, Linux and the web. Windows, their title bars and the elements you leave unstyled follow the system on their own.
+
+:::note
+An app that is always light or always dark sets `.background(...)` on its root and calls `win::set_dark_titlebar(...)` in each window. From then on that title bar stays as the app set it.
+:::
+
+## Native file dialogs
+
+Use `win::FileDialog` to present standard Windows file and folder pickers. The callback receives `Some(PathBuf)` on selection or `None` if the user cancels:
+
+```rust
+let picked = signal(String::from("Nothing yet"));
+let choose = move || {
+    win::FileDialog::new()
+        .filter("Pictures", &["png", "jpg"])
+        .pick_file(move |path| {
+            picked.set(path.map_or("Cancelled".into(), |p| p.display().to_string()));
+        });
+};
+column([button("Choose a picture", choose), text(move || picked.get())])
+```
+
+`FileDialog` also provides `pick_files`, `pick_folder`, and `save_file`. `save_file` only returns the chosen destination path; writing the file contents is up to your application:
+
+```rust
+win::FileDialog::new().filter("Text", &["txt"]).file_name("notes").save_file(|path| {
+    if let Some(path) = path {
+        let _ = std::fs::write(path, "My notes");
+    }
+});
+```
+
+## Taskbar badges and attention
+
+| Action | Function |
+| --- | --- |
+| Flash the taskbar button | `win::request_attention()` |
+| Bring the window to the foreground | `win::bring_to_front()` |
+| Display a taskbar icon badge | `win::set_badge(Some(…))` |
+| Play a system beep | `win::beep(440, 200)` |
+
+Windows restricts focus stealing when another application is active, so `win::bring_to_front()` may flash the taskbar button instead of raising the window.
+
+Taskbar badges display one or two characters along with an accessibility description:
+
+```rust
+win::set_badge(Some(win::Badge {
+    text: "3",
+    description: "3 new messages",
+    background: 0xC42B1C,
+    color: 0xFFFFFF,
+}));
+```
+
+Call `win::set_badge(None)` to clear the badge.
+
+## Opening external URLs
+
+`win::open_url("https://example.com")` opens a URL in the default browser. Because it delegates to the Windows shell handler, it can also launch local files or executables—validate untrusted input (for example, by checking for an `https://` prefix) before passing it to `open_url`.
+
+## Global display scaling
+
+`win::set_text_scale(1.25)` scales text, containers, and images uniformly across all windows in the application while keeping your layout numbers unchanged. Accepted scale factors range from `0.5` to `3.0`.
+
+:::caution
+Asynchronous callbacks—including file dialogs, `win::defer`, and the completion closure of `win::spawn`—execute in the context of the **first** open window. In multi-window applications, avoid calling `win::set_title` or `vitreo::close` directly inside these callbacks; update a signal instead and let the target window react to it.
+:::

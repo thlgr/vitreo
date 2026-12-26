@@ -1,0 +1,115 @@
+---
+title: "Performance"
+description: "Profile frame costs with built-in counters, narrow reactive signal reads, avoid unnecessary relayouts, and keep scrolling, lists, and animations fast."
+---
+
+
+<p class="vitreo-lead">Profile frame costs with built-in counters, narrow reactive signal reads, avoid unnecessary relayouts, and keep scrolling, lists, and animations fast.</p>
+
+vitreo stays idle when nothing changes and repaints only the damaged regions of the window. When an application feels sluggish, the cause is almost always reactive closures, layout invalidations, or paint paths doing more work than necessary.
+
+Always benchmark in a release build before optimizing:
+
+```powershell
+cargo run --release
+```
+
+Debug builds disable compiler optimizations, so an application that runs smoothly in release mode can drop frames under `cargo run`.
+
+## Profiling with built-in stats
+
+Enable the built-in performance counters to inspect the exact work performed by an interaction:
+
+```rust
+stats::set_enabled(true);
+let count = signal(0);
+column([
+    button("+1", move || count.set(count.get() + 1)),
+    text(move || count.get().to_string()),
+    button("Print cost", || {
+        stats::query(stats::WORK, true);
+    }),
+])
+```
+
+Click `+1` a few times and then click `Print cost`. The terminal logs closure executions (`text_runs`, `binding_runs`, `reactive_runs`), layout passes (`containers_laid_out`, `leaves_laid_out`), and paint work (`damage_rects`, `elements_painted`).
+
+To inspect element counts across the UI tree, call `stats::query(stats::CENSUS, false)`. It prints every subtree that accounts for at least 1% of all elements.
+
+## Narrowing signal subscriptions
+
+Read signals inside the smallest reactive closure that depends on them:
+
+- **Prefer fine-grained bindings over `reactive`**: A `text(move || ...)` or `.background(move || ...)` updates a single property. Wrapping an entire panel in `reactive(move || ...)` tears down, rebuilds, lays out, and repaints the whole subtree on every change.
+- **Prefer `.visible` over conditional `reactive`**: Use `.visible(move || open.get())` instead of `reactive(move || if open.get() { panel() } else { column([]) })`. A `.visible` subtree is built once and pauses its inner closures while hidden. (By contrast, `.shown(false)` hides the element visually while keeping its inner closures active.)
+- **Prefer individual property closures over `.bind`**: Every execution of `.bind(move |el| ...)` triggers both layout and repaint for the element, even when values have not changed.
+- **Prefer `signal.set` over `signal.update` when values may be unchanged**: `set` checks equality with `PartialEq` and skips notifications when equal; `update` always notifies all subscribers.
+
+## Avoiding unnecessary relayouts
+
+Paint-only properties—colors, opacity, transforms, shadows, `.border` (unlike `.border_box`), and corner radius—never trigger layout. Changing widths, heights, padding, margins, or font sizes does.
+
+Two patterns keep layout costs minimal:
+
+- **Animate position with transforms or `.at`**: Use `.transform(...)` or `.at(x, y)` instead of animating margins or padding. Transforms skip layout entirely, and `.at(x, y)` repositions a box without re-laying out its children.
+- **Pin dimensions on rapidly changing content**: Set a fixed `.width` on frequently ticking text (such as clocks or counters), and pin both `.width` and `.height` on containers whose contents change frequently:
+
+```rust
+row([
+    text(move || format!("{:.1} s", ticks.get() as f32 / 10.0)).width(80),
+    label("Never moves"),
+])
+```
+
+Without `.width(80)`, transitioning from `9.9 s` to `10.0 s` changes the text width and forces the entire row to re-lay out.
+
+## Optimizing scroll performance
+
+During mouse-wheel scrolling, vitreo uses a fast path that copies already-rendered pixels and paints only the newly exposed strip. This fast path is disabled if the scrolling container itself has rounded corners, a border, a `.hover` style, or a translucent background.
+
+Apply decorative frame styles to a wrapper container around the scroller instead:
+
+```rust
+let scroll = signal(0);
+let lines = column((0..200).map(|n| label(format!("Line {n}"))))
+    .flex(1)
+    .scrollable(scroll);
+column([lines])
+    .height(240)
+    .background(0x222429)
+    .radius(12)
+    .border(1, 0x3A3F48)
+    .overflow_hidden()
+```
+
+Follow two additional guidelines for scroll signals:
+
+- **Derive threshold signals with `.watch`**: Do not read a scroll signal directly in a closure that only checks a threshold (such as showing a header shadow once scrolled). Convert it into a boolean signal with `.watch` so downstream closures only run when the threshold is crossed:
+
+```rust
+let (scroll, past_top) = (signal(0), signal(false));
+column([
+    label("Header").background(move || if past_top.get() { 0x2B2E35 } else { 0x222429 }),
+    column((0..100).map(|n| label(format!("Line {n}"))))
+        .height(200)
+        .scrollable(scroll),
+])
+.watch(move || scroll.get() > 0, move |past| past_top.set(past))
+```
+
+- **Avoid programmatic scroll loops**: Leave smooth scrolling to the wheel handler. Calling `scroll.set(...)` in a loop forces a layout pass and full-view repaint every frame; reserve `scroll.set` for one-shot jumps such as "back to top".
+
+## Optimizing lists, layers, and effects
+
+- **Choose the right list primitive**: Pass stable entity IDs—never indices—as `.each` keys. Use `.each_item` when a single field inside a row updates frequently, and `.each_lazy` (with an accurate height estimate, never `0`) for lists with hundreds of rows.
+- **Cache animated panels with `.paint_layer()`**: Add `.paint_layer()` to large panels (256×256 pixels or larger, containing no `canvas` or `.backdrop_blur`) that fade or slide via `.opacity` or `.transform`. vitreo renders the panel once and reuses the cached texture during the transition.
+- **Use `animate` and `cycle` for motion**: Prefer `animate` and `cycle` over high-frequency `Timer` callbacks. They synchronize with the display refresh rate and stop automatically upon completion.
+- **Keep `.backdrop_blur` small and static**: Blur cost scales with area, and any movement behind the element forces a full re-blur. Note that radii of 1–2 pixels are slower than 3 pixels or larger, because larger blurs downsample to half or quarter resolution.
+- **Avoid animating shadow geometry**: Animating the size, corner radius, or blur radius of an element with a shadow forces the shadow to be recomputed each frame. Fade or translate the element instead.
+- **Size images explicitly**: Give `img(...)` fixed `.width` and `.height` values to prevent layout shifts when asynchronous decoding finishes.
+
+## Offloading blocking work
+
+Event handlers, reactive closures, layout, and painting share a single UI thread. That leaves roughly 16 ms per frame at 60 Hz and under 7 ms at 144 Hz. Move file I/O, network requests, and heavy computation to background threads with `win::spawn` as described in [Background tasks](../background-work/).
+
+For a detailed walkthrough of the frame pipeline, see [Update cycle](../updates/).

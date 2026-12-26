@@ -1,0 +1,219 @@
+---
+title: "Plugin API"
+description: "Contract reference for implementing custom image decoders (vitreo::codec), text engines (vitreo::text), and renderers (vitreo::render). For a step-by-step guide, see Custom plugins; for built-in imple"
+---
+
+
+<p class="vitreo-lead">Contract reference for implementing custom image decoders (`vitreo::codec`), text engines (`vitreo::text`), and renderers (`vitreo::render`). For a step-by-step guide, see [Custom plugins](../own-plugins/); for built-in implementations, see [Crates and features](../crates/).</p>
+
+## Image decoders (`vitreo::codec`)
+
+An image decoder is a function registered via `vitreo_image::set_decoder(decode)`:
+
+```rust
+fn decode(source: &str, bytes: &[u8], request: Request) -> std::io::Result<Image>
+```
+
+`source` is the path or identifier provided by the application; `bytes` is the raw file payload. Decoders run concurrently on background threads (two at a time). Returning an `Err` leaves the image empty and sets `image_failed` to `true`.
+
+| `Request` variant | Expected behavior |
+| --- | --- |
+| `Request::Probe` | Decode dimensions only and return `Image::probe([width, height])`. |
+| `Request::Full` | Decode all pixels at the image's natural dimensions. |
+| `Request::Cover([width, height])` | Decode pixels suitable for displaying at `[width, height]` (may be larger; smaller only if the natural image is smaller). |
+
+| `Image` field | Description |
+| --- | --- |
+| `natural` | Natural image dimensions `[width, height]`. |
+| `size` | Decoded pixel buffer dimensions `[width, height]`. |
+| `pixels` | Premultiplied `0xAARRGGBB` `u32` pixels in top-to-bottom row-major order. |
+
+| Helper / Constant | Description |
+| --- | --- |
+| `target_size(natural, request)` | Computes the target decode dimensions clamped to allowed limits. |
+| `checked_pixels(width, height)` | Returns pixel count, or `None` if a dimension is `0` or exceeds limits. |
+| `downscale(&pixels, from, to)` | Downscales a pixel buffer from size `from` to size `to`. |
+| `MAX_DIM` | Maximum allowed dimension: `16,384` px. |
+| `MAX_PIXELS` | Maximum allowed total pixels: `16,777,216`. |
+
+## Text engines (`vitreo::text`)
+
+`Plugins::text` accepts a factory `fn() -> std::io::Result<Box<dyn Engine>>`. Each window instantiates its own `Engine`.
+
+| `Engine` method | Behavior | Default |
+| --- | --- | --- |
+| `measure(text, style)` | Returns `(width, height)` of one line in pixels. | Required |
+| `layout(text, style, out)` | Emits positioned glyphs into `out` relative to the line's top-left origin. | Required |
+| `rasterize(key)` | Returns the rasterized `Mask` for a glyph, or `None` if empty. Called once per unique key. | Required |
+| `fonts_changed(scale)` | Invalidates cached metrics and scales subsequent measurement and rasterization by `scale`. | No-op |
+| `underline(style)` | Returns `(offset_y, thickness)` for underlines. | Derived from font size |
+| `lcd_params()` | Returns subpixel LCD smoothing parameters. | Zeros, `level = 1` |
+
+| `Style` field | Description |
+| --- | --- |
+| `face` | Font family (`face.name()` returns the family name). |
+| `size` | Font size in pixels. |
+| `weight` | Font weight (`400` regular, `600` semibold). |
+| `italic`, `strike` | Italic slant and strikethrough flags. |
+| `letter_spacing` | Extra pixels added after every glyph (including the last). |
+
+| `GlyphOut` variant | Description |
+| --- | --- |
+| `GlyphOut::Glyph { key, x, y }` | Positioned glyph identified by an opaque `GlyphKey` unique to its visual appearance. |
+| `GlyphOut::Rect(rect)` | Filled rectangle in text color (used for strikethrough bars). |
+
+| `Mask` field | Description |
+| --- | --- |
+| `left`, `top` | Offset of the glyph bitmap relative to the glyph position. |
+| `width`, `height` | Bitmap dimensions in pixels. |
+| `pixels` | Coverage values (`u32` per pixel; for grayscale coverage, all four bytes are identical). |
+
+Returning a `pixels` buffer whose length is not `width * height` terminates the application with an error.
+
+## Renderers (`vitreo::render`)
+
+`Plugins::renderer` accepts a factory `fn(Init<NativeWindow>) -> Result<Box<dyn Backend>, Error>`. Each window creates its own `Backend`, and all methods are called exclusively on the window thread.
+
+| `Init` field | Description |
+| --- | --- |
+| `window` | Native window handle (`.hwnd()` on Windows; `.display()`, `.window()`, and `.screen()` on Linux). |
+| `size` | Initial client dimensions in pixels. |
+| `wake` | Thread-safe callback to invoke after returning `Acquire::Pending` once ready. |
+
+### Required `Backend` methods
+
+| Method | Description |
+| --- | --- |
+| `limits()` | Returns maximum supported texture and render-target dimensions. |
+| `configure(config)` | Creates or resizes the swap chain/surface. Called before the first frame, on resize, and after `SurfaceLost`. |
+| `accepts(format, usage)` | Reports whether a pixel `Format` and `Usage` combination is supported. vitreo requires at least one glyph format and one image format. |
+| `resource(op)` | Creates, updates, or destroys a GPU texture resource. |
+| `acquire()` | Begins a frame and returns surface availability and contents state. |
+| `submit(pass)` | Executes a render pass of draw commands. |
+| `present(damage)` | Presents the frame with the list of updated `damage` rectangles. |
+| `abort()` | Cancels the active frame; must remain valid after errors. |
+
+Contract invariants:
+
+- `configure` is called before the first `acquire`.
+- Every `acquire` returning `Acquire::Ready` is paired with either `present` or `abort` (a failing `present` also ends the frame).
+- Validate an entire `Pass` before mutating state; on error, return `Err` without altering the target.
+- A pass never samples from its own render target.
+- Copy `Resource::Write` pixel bytes before returning.
+
+### Optional `Backend` methods
+
+| Method | Description | Default |
+| --- | --- | --- |
+| `create_sampled_with_data(id, size, format, stride, bytes)` | Creates and uploads a sampled texture in a single call. Return `false` to fall back to `Create` + `Write`. | `false` |
+| `try_scroll(source, dy)` | Shifts pixels from the previous frame vertically by `dy`. Return `false` to have vitreo repaint that region. | `false` |
+| `submit_batch(batch, unscrolled)` | Submits an entire frame at once; record any skipped scroll steps in `unscrolled`. | Calls `submit` and `try_scroll` sequentially |
+| `idle()` | Releases transient memory when the window is idle. Return `true` to request another `idle()` call. | `false` |
+| `wait_handle()` | Returns a Windows waitable handle signaled when the next frame can begin (avoids needing `wake`). | `None` |
+| `signaled()` | Notifies the backend that its `wait_handle` was signaled. | No-op |
+| `poll_ready()` | Reports whether a pending frame is ready to present. | `true` |
+| `flip_queued()` | Reports whether a rendered frame is queued for presentation. | `false` |
+| `flip()` | Presents the queued frame. | No-op |
+
+### Return and error types
+
+| Type | Values / Fields |
+| --- | --- |
+| `Limits` | `texture` and `render_target`, each `[width, height]`. |
+| `Pacing` | `MayBlock` (`present` blocks on vsync) or `HostTimed` (vitreo paces frames). |
+| `Acquire` | `Ready(Contents)` or `Pending`. |
+| `Contents` | `Previous` (previous frame preserved for partial damage) or `Unknown` (full repaint required). |
+| `Status` | `Result<(), Error>`. |
+
+| `Error` variant | Recovery behavior |
+| --- | --- |
+| `OutOfMemory` | Drops cached textures and retries the frame. |
+| `SurfaceLost` | Calls `configure` and repaints the entire window. |
+| `DeviceLost` | Destroys and recreates the backend, then re-uploads all resources. |
+| `InvalidArgument(why)`, `Driver { operation, code }` | Fatal: terminates the app and returns the error from `vitreo::run`. |
+
+Repeating the same error twice within a single frame is also fatal.
+
+### Configuration, resources, passes, and draw commands
+
+| `Config` field | Description |
+| --- | --- |
+| `size` | Surface dimensions in pixels. |
+| `mode` | `PresentMode::Vsync` or `Immediate` (currently always `Vsync`). |
+| `background` | Window clear color (`0xRRGGBB`). |
+| `live_resize` | `true` while the user is actively dragging a window border. |
+
+| `Resource` variant | Description |
+| --- | --- |
+| `Create { id, size, format, usage }` | Allocates an uninitialized texture. |
+| `Write { id, region, stride, bytes }` | Uploads `bytes` into `region` (`stride` is bytes per row). |
+| `Destroy(id)` | Frees the texture; `id` is never reused. |
+
+| `Format` variant | Pixel layout |
+| --- | --- |
+| `Rgba8`, `Bgra8` | 4 bytes per pixel in listed channel order, premultiplied by alpha. |
+| `Mask8` | 1 byte per pixel coverage mask. |
+| `LcdRgb8` | 3 bytes per pixel RGB subpixel coverage mask. |
+
+For glyph atlases, vitreo selects the first accepted format from `LcdRgb8`, `Mask8`, `Rgba8`, `Bgra8`. For images, it selects the first accepted format from `Bgra8`, `Rgba8`. Both query `Usage::Sampled`. `Usage::RenderAndSample` is used for offscreen render targets (such as `.opacity` layers).
+
+| `Pass` field | Description |
+| --- | --- |
+| `target` | `Target::Scene` (window surface) or `Target::Texture(id)` (offscreen texture). |
+| `origin` | Offset subtracted from all coordinates in `draws`. |
+| `load` | `Load::Keep`, or `Load::Clear(color)` to clear `damage` regions first. |
+| `damage` | Regions permitted to be modified. |
+| `draws` | Ordered list of `Draw` commands. |
+
+| `Draw` variant | Description |
+| --- | --- |
+| `Fill { rect, radius, color }` | Filled rounded rectangle. |
+| `Stroke { rect, radius, width, color }` | Inner rounded border stroke. |
+| `Wedge { rect, start_rad, end_rad, color }` | Pie slice (angles clockwise from 3 o'clock). |
+| `Radial { rect, area, radius, stops }` | Radial gradient spreading from the center of `area` to its corners. |
+| `Text { glyphs, color, lcd }` | Glyph batch (`atlas`, `src`, `dst`, `kind`) with optional `lcd` subpixel parameters. |
+| `Image { id, src, dst, filter, opacity, tint, invert }` | Textured quad. `tint` paints the image alpha as a solid color; `invert` (`0.0..=1.0`) inverts colors. |
+| `Shadow { rect, radius, offset, blur, spread, inset, color }` | Outer or `inset` box shadow. |
+| `Backdrop { rect, radius, blur }` | Blurs existing framebuffer contents beneath `rect`. |
+| `PushClip { rect, radius }` | Pushes a rounded clip region. |
+| `PopClip` | Pops the most recent `PushClip`. |
+
+### Geometry and identifier types
+
+| Type | Description |
+| --- | --- |
+| `Color` | Premultiplied `[r, g, b, a]` bytes. |
+| `Size` | `[width, height]` in pixels. |
+| `Rect` | Floating-point `x`, `y`, `w`, `h`. `.to_pixel_rect()` rounds to `vitreo::Rect`. |
+| `Pixels` | Integer `x`, `y`, `w`, `h` in pixels. |
+| `Id` | Texture identifier with `.window()`, `.generation()`, and `.slot()`. |
+| `Filter` | Texture sampling filter: `Linear` (smooth) or `Nearest` (pixelated). |
+| `GlyphKind` | Glyph atlas content type: `Coverage`, `Lcd`, or `Color` (emoji). |
+
+### Batched frame submission
+
+`submit_batch` receives a `Batch` containing `steps` and backing slices indexed by `Span`.
+
+| API | Description |
+| --- | --- |
+| `Step::Pass { target, origin, load, damage, draws }` | Render pass referencing `damage` and `draws` `Span`s in the batch. |
+| `Step::Scroll { source, dy }` | Framebuffer scroll step (same semantics as `try_scroll`). |
+| `span.range()` | Returns a slice range (e.g., `&batch.ops[draws.range()]`). |
+| `batch.draw(&op)` | Converts a `Batch` `Op` into the equivalent `Draw`. |
+| `batch.clear()` | Clears contents while retaining allocated capacity. |
+
+A backend may take ownership of the `Batch` by swapping an empty `Batch` into its place.
+
+### Validation and testing helpers
+
+| API | Description |
+| --- | --- |
+| `ResourceTable::new(window, generation, limits)` | Tracks active texture resources and validates backend operations. |
+| `table.validate_resource(&op)`, `table.commit_resource(&op)` | Validates a `Resource` operation, then records it. |
+| `table.validate_pass(&pass, size)` | Validates a `Pass` prior to execution. |
+| `table.validate_step(&batch, &step, size)` | Validates a `Batch` `Step`. |
+| `table.get(id)` | Returns `size`, `format`, and `usage` for `id`, or `None`. |
+| `table.generation()`, `table.reset_generation(generation)` | Queries the active resource generation or resets the table for a new generation. |
+| `Frame::acquire(backend)` | RAII frame guard that automatically calls `abort()` if dropped before `present()`. |
+
+Run the `backend_contract` example to verify a custom renderer against the full backend contract.

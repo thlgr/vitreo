@@ -1,0 +1,204 @@
+---
+title: "Custom plugins"
+description: "Replace vitreo's image decoder, text engine, or GPU rendering backend using vitreo::run_with, default_plugins, and the core plugin traits."
+---
+
+
+<p class="vitreo-lead">Replace vitreo's image decoder, text engine, or GPU rendering backend using `vitreo::run_with`, `default_plugins`, and the core plugin traits.</p>
+
+vitreo separates rendering, text shaping/rasterization, and image decoding into swappable plugins. See [Architecture](../parts/) for the crate layout behind these boundaries.
+
+Use `vitreo::run_with` with `default_plugins()` to customize individual subsystems:
+
+```rust
+use vitreo::*;
+
+fn main() -> std::io::Result<()> {
+    let plugins = default_plugins();
+    vitreo::run_with(Window::new("App", [420, 280]), plugins, || label("Hello"))
+}
+```
+
+Chain `.text(factory)` or `.renderer(factory)` on `default_plugins()` to swap the text engine or renderer while keeping the remaining platform defaults.
+
+:::note
+Unlike `vitreo::run`, `vitreo::run_with` does not register an image decoder automatically. Call `vitreo_image::set_decoder` before running, or `img` elements will silently render nothing.
+:::
+
+## Custom image decoders
+
+An image decoder is a plain function that accepts a file name, raw bytes, and a `Request`, and returns decoded pixels. Add `vitreo-image` and the fallback decoder crate to `Cargo.toml`:
+
+```toml
+[dependencies]
+vitreo = { path = "../vitreo" }
+vitreo-image = { path = "../vitreo/crates/vitreo-image" }
+vitreo-wic = { path = "../vitreo/crates/vitreo-wic" }
+```
+
+The example below decodes a custom `.gray` format (1 byte width, 1 byte height, followed by grayscale pixel bytes) and delegates all other formats to `vitreo_wic::decode`:
+
+```rust
+use vitreo::codec::{Image, Request};
+use vitreo::*;
+
+fn decode(name: &str, bytes: &[u8], request: Request) -> std::io::Result<Image> {
+    if !name.ends_with(".gray") {
+        return vitreo_wic::decode(name, bytes, request);
+    }
+    let [w, h, shades @ ..] = bytes else {
+        return Err(std::io::Error::other("the file is too short"));
+    };
+    let size = [*w as u32, *h as u32];
+    if request == Request::Probe {
+        return Ok(Image::probe(size));
+    }
+    let pixels = shades.iter().map(|&s| 0xFF000000 | s as u32 * 0x010101).collect();
+    Ok(Image { natural: size, size, pixels })
+}
+
+fn main() -> std::io::Result<()> {
+    vitreo_image::set_decoder(decode);
+    let app = || column([img("drawing.gray"), img("photo.png")]);
+    vitreo::run_with(Window::new("Pictures", [420, 280]), default_plugins(), app)
+}
+```
+
+The `Request` enum indicates how much work to perform:
+
+- **`Request::Probe`**: Return only natural dimensions via `Image::probe(size)` so layout can reserve space.
+- **`Request::Full`**: Decode the image at full resolution.
+- **`Request::Cover([w, h])`**: Decode scaled to cover the target display size; use `codec::target_size` to compute the scaled dimensions.
+
+Decoders run asynchronously on worker threads (two images concurrently). Returning an `Err` leaves the element blank and sets `image_failed` to `true`.
+
+## Custom text engines
+
+A text engine implements `vitreo::text::Engine` to measure text, position glyphs, and rasterize glyph masks. The minimal implementation below renders each non-space character as a solid block:
+
+```rust
+use std::io;
+use vitreo::text::{Engine, GlyphKey, GlyphOut, Mask, Style};
+use vitreo::*;
+
+struct Blocks;
+
+impl Engine for Blocks {
+    fn measure(&mut self, text: &str, style: Style) -> (i32, i32) {
+        (text.chars().count() as i32 * style.size, style.size)
+    }
+    fn layout(&mut self, text: &str, style: Style, out: &mut Vec<GlyphOut>) -> io::Result<()> {
+        let size = style.size;
+        for (i, letter) in text.chars().enumerate() {
+            if letter != ' ' {
+                let block = Rect { x: i as i32 * size, y: 0, w: size - 2, h: size };
+                out.push(GlyphOut::Rect(block));
+            }
+        }
+        Ok(())
+    }
+    fn rasterize(&mut self, _key: GlyphKey) -> Option<Mask> {
+        None
+    }
+}
+
+fn blocks() -> io::Result<Box<dyn Engine>> {
+    Ok(Box::new(Blocks))
+}
+
+fn main() -> io::Result<()> {
+    let plugins = default_plugins().text(blocks);
+    vitreo::run_with(Window::new("Blocks", [420, 280]), plugins, || label("Hello"))
+}
+```
+
+Production engines emit positioned `GlyphKey` entries into `out`. vitreo calls `rasterize` once per unseen key and caches the resulting glyph mask automatically.
+
+Three additional methods provide default implementations:
+
+- **`fonts_changed`**: Invoked when fonts or scale factors change so the engine can clear measurement caches and update its scale.
+- **`underline`**: Returns underline geometry for a given style.
+- **`lcd_params`**: Configures subpixel antialiasing parameters.
+
+## Custom rendering backends
+
+A rendering backend implements `vitreo::render::Backend`. It has no knowledge of signals or UI widgets—it receives flat draw commands (fills, strokes, text, images, shadows) and renders them to the window surface.
+
+Here is a minimal skeleton that opens a window without drawing:
+
+```rust
+use vitreo::render::*;
+use vitreo::win::NativeWindow;
+use vitreo::{label, Window};
+
+struct Mine { size: Size }
+
+impl Backend for Mine {
+    fn limits(&self) -> Limits {
+        Limits { texture: [8192, 8192], render_target: [8192, 8192] }
+    }
+    fn configure(&mut self, config: &Config) -> Result<Pacing, Error> {
+        self.size = config.size;
+        Ok(Pacing::HostTimed)
+    }
+    fn accepts(&self, format: Format, _usage: Usage) -> bool {
+        format == Format::Bgra8
+    }
+    fn resource(&mut self, op: Resource) -> Status {
+        match op {
+            Resource::Create { .. } => {}  // make room for a picture
+            Resource::Write { .. } => {}   // copy these pixels into it
+            Resource::Destroy(_) => {}     // forget it
+        }
+        Ok(())
+    }
+    fn acquire(&mut self) -> Result<Acquire, Error> {
+        Ok(Acquire::Ready(Contents::Unknown))
+    }
+    fn submit(&mut self, pass: Pass) -> Status {
+        for draw in pass.draws {
+            match draw {
+                Draw::Fill { .. } => {}
+                Draw::Text { .. } => {}
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    fn present(&mut self, _damage: &[Pixels]) -> Status { Ok(()) }
+    fn abort(&mut self) {}
+}
+
+fn mine(init: Init<NativeWindow>) -> Result<Box<dyn Backend>, Error> {
+    Ok(Box::new(Mine { size: init.size }))
+}
+
+fn main() -> std::io::Result<()> {
+    let plugins = vitreo::default_plugins().renderer(mine);
+    vitreo::run_with(Window::new("Mine", [420, 280]), plugins, || label("Hello"))
+}
+```
+
+vitreo invokes backend methods in a strict frame lifecycle (and skips the cycle completely when nothing has changed):
+
+1. **`configure`**: Called before the first frame and on every resize to allocate or resize swap chains and targets.
+2. **`acquire`**: Begins a frame. Return `Contents::Previous` if the previous framebuffer is preserved (enabling incremental damage repaints), `Contents::Unknown` to request a full redraw, or `Acquire::Pending` if not ready (then invoke `wake` from `Init` when ready).
+3. **`resource`**: Uploads or destroys glyph and image textures. Copy pixel data before returning.
+4. **`submit`**: Executes one or more draw passes. Only modify pixels within the `damage` regions.
+5. **`present` / `abort`**: Presents the completed frame, or cancels the frame if an error occurred.
+
+On GPU or swap-chain resets, return `SurfaceLost` or `DeviceLost`. vitreo automatically recreates resources and repaints the window; if recovery also fails, `vitreo::run_with` returns the error.
+
+Nine optional defaulted methods support optimizations such as pixel-copy blitting during scrolling. Review the `backend_contract` example in the repository for a self-verifying recording backend, and see [Plugin API](../plugin-reference/) for the complete trait reference.
+
+## Building a Linux renderer
+
+On Linux, vitreo already provides X11 windowing, input handling, and FreeType + Fontconfig text rendering. Implementing a `Backend` that renders into an X11 window is the only missing component. `init.window` exposes `.display()`, `.window()`, and `.screen()` on Linux (and `.hwnd()` on Windows).
+
+## Common plugin issues
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `no text engine: pass Plugins::text, …` | Constructed from an empty `Plugins::default()`. Start from `default_plugins()` instead. |
+| Factory closure cannot capture variables | Plugin factories must be plain `fn` pointers. Store shared state in a `static`. |
+| Type mismatch: `Expected Rect, found Rect` | `vitreo::Rect` uses integer pixels while `vitreo::render::Rect` uses floating-point coordinates. Convert with `to_pixel_rect()`. |

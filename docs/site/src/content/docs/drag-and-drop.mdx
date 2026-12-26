@@ -1,0 +1,137 @@
+---
+title: "Drag, drop, and clipboard"
+description: "Implement pointer dragging, in-app drag-and-drop between elements, desktop file drops, and system clipboard read/write for text, HTML, images, and files."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Implement pointer dragging, in-app drag-and-drop between elements, desktop file drops, and system clipboard read/write for text, HTML, images, and files.</p>
+
+Vitreo separates dragging into three mechanisms: continuous pointer dragging (`.on_drag`), in-app item drag-and-drop (`.drag_source` and `.on_item_drop`), and external desktop file drops (`.on_file_drop`). System clipboard helpers live under `win::`.
+
+## Pointer dragging
+
+Attach `.on_drag(|dx, dy| ...)` to any element other than `slider` or `input` (which use dragging internally). While the primary mouse button is held, the handler receives incremental `(dx, dy)` pixel deltas since the previous move event:
+
+<div class="vitreo-pair tall">
+
+```rust
+let x = signal(16);
+column([
+    label("Drag me")
+        .padding(10)
+        .radius(6)
+        .background(0x2B2E35)
+        .at(move || x.get(), 32)
+        .on_drag(move |dx, _| x.set((x.get() + dx).clamp(16, 200))),
+])
+.height(110)
+```
+
+<WindowShot src="../img/drag-and-drop-move.png" alt={"A dark Drag me pill repositioned horizontally along the track"} width={300} height={110} />
+
+</div>
+
+Attach `.on_drag_end(...)` to react when the drag ends. Inside it, `dnd::was_released()` returns `true` if the user released the mouse button normally, or `false` if the drag was interrupted (for example, by focus loss).
+
+:::caution
+Do not attach `.on_drag` to a `button`; a single click fires the button's click handler twice. Attach `.on_drag` to a `label`, `row`, or `column` instead.
+:::
+
+## In-app item drag and drop
+
+Mark a draggable source with `.drag_source(|| Option<String>)` and a drop target with `.on_item_drop(|payload| ...)`. Use `.on_drag_over(|over| ...)` to highlight the target while an item hovers over it:
+
+<div class="vitreo-pair tall">
+
+```rust
+let (over, dropped) = (signal(false), signal(String::from("Drop here")));
+let card = label("Apples")
+    .padding(10)
+    .radius(6)
+    .background(0x2B2E35)
+    .drag_source(|| Some("Apples".to_string()));
+let basket = text(move || dropped.get())
+    .padding(16)
+    .radius(8)
+    .border(2, move || if over.get() { 0x89B4FA } else { 0x3A3F48 })
+    .on_drag_over(move |on| over.set(on))
+    .on_item_drop(move |item| dropped.set(format!("Got {item}")));
+row([card, basket]).padding(16).gap(16).items_center()
+```
+
+<WindowShot src="../img/drag-and-drop-item.png" alt={"A draggable Apples card beside a bordered Drop here target box"} width={320} height={120} />
+
+</div>
+
+An item drag begins after the pointer moves 5 pixels from the press point. Releasing before that threshold—or returning `None` from `.drag_source`—cancels the drag and allows a normal click to fire.
+
+- **String payloads**: Payloads are always `String`. For structured domain objects, pass a serialized ID and look up the record in your signal on drop.
+- **Custom drag preview**: Vitreo does not draw a default drag ghost. To render one, check `dnd::dragging_item()` (or a signal) and position a `.top_layer()` element at `pointer()`.
+- **Cancellation**: Call `dnd::cancel()` (for example, in an <kbd>Esc</kbd> handler) to abort an active drag.
+
+## Dropping files from the desktop
+
+Accept files dragged from the OS file manager with `.on_file_drop(|paths| ...)`, which receives a `Vec<std::path::PathBuf>`. `.on_drag_over` also fires while files hover over the target:
+
+```rust
+let (over, files) = (signal(false), signal(String::from("Drop files here")));
+column([text(move || files.get())])
+    .padding(24)
+    .radius(8)
+    .border(2, move || if over.get() { 0xA6E3A1 } else { 0x3A3F48 })
+    .on_drag_over(move |on| over.set(on))
+    .on_file_drop(move |paths| {
+        let names: Vec<_> = paths
+            .iter()
+            .filter_map(|p| p.file_name())
+            .map(|n| n.to_string_lossy())
+            .collect();
+        files.set(names.join(", "));
+    })
+```
+
+The innermost `.on_file_drop` element under the pointer receives the drop. Dropped directories arrive as the directory's own `PathBuf` without recursive traversal.
+
+To catch files dropped anywhere in the window without a matching element target, register a fallback once at startup with `win::on_file_drop(|paths| ...)`. Each call appends a permanent listener, so never call it inside an event handler or `reactive(...)`.
+
+## Clipboard text
+
+`input` elements and `.selectable()` text handle <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, and <kbd>Ctrl</kbd>+<kbd>V</kbd> automatically. For custom Copy/Paste actions, call `win::set_clipboard_text(...)` and `win::clipboard_text()`:
+
+<div class="vitreo-pair tall">
+
+```rust
+let status = signal(String::from("Nothing copied yet"));
+column([
+    row([
+        button("Copy", move || {
+            win::set_clipboard_text("Hello from vitreo");
+            status.set("Copied!".into());
+        }),
+        button("Paste", move || {
+            let got = win::clipboard_text().unwrap_or_else(|| "(empty)".into());
+            status.set(got);
+        }),
+    ])
+    .gap(8),
+    text(move || status.get()),
+])
+.padding(16)
+.gap(10)
+```
+
+<WindowShot src="../img/drag-and-drop-clipboard.png" alt={"Copy and Paste buttons above a status label reading Nothing copied yet"} width={280} height={90} />
+
+</div>
+
+If another application holds the clipboard lock at the moment of access, reads return `None` and writes are silently skipped.
+
+### Rich text, images, and files
+
+- **HTML + plain text**: `win::set_clipboard("Hello", Some("<b>Hello</b>"))` writes both plain text and an HTML fragment (on Linux, only the plain text is written). `win::clipboard_html()` reads HTML back, including the Windows clipboard header surrounding `<!--StartFragment-->` and `<!--EndFragment-->`.
+- **Images**: `win::clipboard_image()` returns `Option<win::ClipboardImage>` containing `width`, `height`, and encoded `png` bytes. `win::set_clipboard_image(width, height, rgba)` writes raw RGBA bytes and panics if `rgba.len() != width * height * 4`.
+- **Files**: `win::clipboard_files()` returns a `Vec<PathBuf>` of files copied in the OS file manager.
+
+For complete signatures, see [Popups and drag-and-drop](../popup-reference/) and [Windows and system](../window-reference/).

@@ -1,0 +1,117 @@
+---
+title: "Accessibility"
+description: "Expose semantic roles, labels, live announcements, keyboard focus navigation, and display scaling so your vitreo application works with assistive technologies."
+---
+
+
+<p class="vitreo-lead">Expose semantic roles, labels, live announcements, keyboard focus navigation, and display scaling so your vitreo application works with assistive technologies.</p>
+
+On Windows, vitreo exposes the UI tree to screen readers (such as Narrator) automatically. For controls without descriptive text—such as icon-only buttons—add an explicit `.aria_label`:
+
+```rust
+button("×", vitreo::close).aria_label("Close")
+```
+
+Without `.aria_label`, a screen reader announces `"times, button"`. With `.aria_label("Close")`, it announces `"Close, button"`.
+
+## Built-in accessibility support
+
+vitreo maps standard elements to native accessibility properties automatically:
+
+- **Core elements**: Text, buttons, text inputs, sliders, checkboxes, switches, tabs, menus, and dialogs expose their roles and current values.
+- **Clickable containers**: Any element with `.on_click` is exposed as a button.
+- **Masked inputs**: Password and masked text fields withhold their contents from assistive technologies.
+- **Visibility and modality**: Hidden elements are omitted from the accessibility tree, and while a modal [dialog](../popups/) is open, all elements behind it are excluded.
+
+## Labeling icon-only and unlabeled controls
+
+Icons, symbols, and interactive images require accessible names. `.aria_label` accepts either a static string or a reactive closure for state-dependent labels:
+
+```rust
+let muted = signal(false);
+button("♪", move || muted.set(!muted.get()))
+    .aria_label(move || if muted.get() { "Sound on".into() } else { "Mute".to_string() })
+```
+
+- **Tooltip fallback**: If an element has a [tooltip](../popups/) and no `.aria_label`, the tooltip text is used as its accessible name.
+- **Decorative images**: Images without an `.aria_label` are omitted from the accessibility tree, which is the right behavior for purely decorative graphics.
+- **Text inputs**: An adjacent `label` is not automatically associated with an `input`. Without `.aria_label`, screen readers fall back to the placeholder text.
+
+```rust
+let email = signal(String::new());
+row([
+    label("Email"),
+    input("email", email, "you@example.com").aria_label("Email").flex(1),
+])
+.gap(8)
+```
+
+## Custom control roles and states
+
+A container with `.on_click` defaults to the button role. `checkbox`, `switch`, and `tabs` have the right one already. When you build a control of your own, set `.role` and the corresponding ARIA state properties:
+
+```rust
+let on = signal(false);
+row([text(move || format!("Wi-Fi: {}", if on.get() { "on" } else { "off" }))])
+    .on_click(move || on.set(!on.get()))
+    .focusable("wifi")
+    .role(Role::Switch)
+    .aria_label("Wi-Fi")
+    .aria_checked(move || on.get())
+```
+
+See [Keys, cursors, and roles](../keys-reference/) for the full list of `Role` variants (including checkboxes, tabs, menu items, and headings). Use `.aria_checked` for toggleable states and `.aria_expanded` for collapsible regions. These methods affect accessibility metadata only and do not alter visual rendering or event handling.
+
+## Live announcements and progress indicators
+
+When status messages appear outside the user's focus, announce them explicitly with `win::announce`:
+
+```rust
+button("Save", || win::announce("Saved", true))
+```
+
+Pass `true` for a polite announcement that waits until the screen reader finishes its current utterance, or `false` to interrupt immediately for urgent alerts. Calling `win::announce` is a no-op when no screen reader is active.
+
+For progress indicators, combine `Role::Progress` with a reactive `.aria_label`:
+
+```rust
+let done = signal(40);
+column([])
+    .role(Role::Progress)
+    .aria_label(move || format!("Loading, {} percent", done.get()))
+```
+
+## Keyboard navigation and focus rings
+
+To enable full keyboard traversal, turn on <kbd>Tab</kbd> navigation once during app initialization and assign unique per-window focus keys with `.focusable`:
+
+```rust
+element::set_tab_focus(true);
+button("Save", || {}).focusable("save")
+```
+
+Text inputs participate in the <kbd>Tab</kbd> order automatically. Adding `.focusable` to buttons or containers includes them in <kbd>Tab</kbd> navigation and activates their click handlers on <kbd>Enter</kbd> and <kbd>Space</kbd>.
+
+Inputs show a ring while focused. Buttons, checkboxes, switches, tabs, and menus show one when the focus came from the keyboard, unless you give them a `.background(...)` or a `.border(...)`. For those and for any other element, read `element::focus_ring()` to draw your own. It holds the focused key only during keyboard navigation and is empty after a mouse press:
+
+```rust
+let ring = element::focus_ring();
+row([label("Holiday photos")])
+    .on_click(|| {})
+    .focusable("holiday")
+    .border(2, move || if ring.get().as_deref() == Some("holiday") { 0x89B4FA } else { 0x3A3F48 })
+```
+
+For more keyboard handling details, see [Pointer and keyboard events](../clicks-and-keys/).
+
+## Text and UI scaling
+
+Call `win::set_text_scale(1.5)` to scale the entire UI proportionally while letting the layout reflow to the reduced available space. Expose this setting in your application preferences and test your layouts at higher scale factors.
+
+## Testing with Narrator
+
+Press <kbd>Ctrl</kbd>+<kbd>Windows</kbd>+<kbd>Enter</kbd> on Windows to start Narrator, then navigate your application using <kbd>Tab</kbd> alone to verify spoken roles, labels, and state transitions. Press the same shortcut to stop Narrator.
+
+:::note
+All accessibility APIs compile on Linux, but screen reader integration is not yet implemented on that platform.
+:::

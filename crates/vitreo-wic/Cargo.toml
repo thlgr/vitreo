@@ -1,0 +1,9 @@
+[package]
+name = "vitreo-wic"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Windows Imaging Component and Direct2D SVG image decoder for vitreo"
+
+[dependencies]
+vitreo-core = { path = "../vitreo-core" }

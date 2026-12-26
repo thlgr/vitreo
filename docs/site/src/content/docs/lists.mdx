@@ -1,0 +1,235 @@
+---
+title: "Lists and scrolling"
+description: "Render dynamic keyed lists, add vertical and horizontal scrolling with edge fades, stick to the bottom for logs, and virtualize thousands of rows with .each_lazy."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Render dynamic keyed lists, add vertical and horizontal scrolling with edge fades, stick to the bottom for logs, and virtualize thousands of rows with `.each_lazy`.</p>
+
+Attach `.each(items, key, view)` to an empty `column` to render a reactive list:
+
+<div class="vitreo-pair tall">
+
+```rust
+let notes = signal(vec!["Buy milk", "Call Ana", "Water the plants"]);
+column([])
+    .each(move || notes.get(), |line| line.to_string(), |line| label(*line))
+    .padding(16)
+    .gap(6)
+```
+
+<WindowShot src="../img/lists-basic.png" alt={"Three list items rendered in a column: Buy milk, Call Ana, Water the plants"} width={260} height={140} />
+
+</div>
+
+Updating the signal reconciles the column's children by key. Because `.each` replaces any initial children on the container, place static headers or footers in a surrounding container. For key rules and identity preservation, see [Lists and keys](../keys/).
+
+## Vertical scrolling
+
+Pass a `Signal<i32>` to `.scrollable(...)` on a height-bounded `column`:
+
+<div class="vitreo-pair">
+
+```rust
+let scroll = signal(0);
+column((1..=30).map(|n| label(format!("Item {n}"))))
+    .height(150)
+    .padding(16)
+    .gap(6)
+    .scrollable(scroll)
+```
+
+<WindowShot src="../img/lists-scroll.png" alt={"A scrollable column displaying Item 1 through Item 5 with a vertical scrollbar"} width={260} height={150} />
+
+</div>
+
+The scroll signal stores the content-space vertical offset in pixels (`0` at the top). Mouse wheel scrolling and scrollbar dragging update the signal automatically, and writing to the signal scrolls programmatically:
+
+```rust
+button("Back to top", move || scroll.set(0))
+```
+
+Negative values measure upward from the bottom edge, and values past the end clamp to the maximum scroll offset (`scroll.set(i32::MAX)` always jumps to the bottom).
+
+:::caution
+A `.scrollable(...)` column without a height constraint expands to fit all of its children, leaving nothing to scroll. Always constrain it with `.height(...)`, `.max_height(...)`, or `.flex(1)` inside a height-bounded parent.
+:::
+
+## Scrolling an item into view
+
+Use `.scroll_into_view(...)` on a child element, or `.scroll_child_into_view(index, align, margin)` on the scrollable container (zero-based index):
+
+```rust
+let list = column((0..100).map(|n| label(format!("Row {n}"))))
+    .flex(1)
+    .scrollable(signal(0));
+let target = list.clone();
+column([
+    button("Jump to row 60", move || {
+        target.scroll_child_into_view(60, ScrollTo::Center, 0);
+    }),
+    list,
+])
+```
+
+- **`ScrollTo::Start`**: Aligns the item with the top edge.
+- **`ScrollTo::Center`**: Centers the item in the viewport.
+- **`ScrollTo::Nearest`**: Scrolls the minimum distance required to make the item visible.
+
+The final argument specifies a pixel margin from the container edge. To scroll a row into view automatically whenever a reactive condition becomes `true` (such as keyboard selection), use `.scroll_into_view_when`:
+
+```rust
+label("Row 3").scroll_into_view_when(move || picked.get() == id, ScrollTo::Nearest, 8)
+```
+
+## Sticking to the bottom
+
+For chats, consoles, and live logs, add `.stick_to_bottom(distance)`:
+
+```rust
+let (lines, scroll) = (signal(vec!["Connected".to_string()]), signal(0));
+column([])
+    .each(move || lines.get(), |s| s.clone(), |s| label(s))
+    .height(200)
+    .scrollable(scroll)
+    .stick_to_bottom(40)
+```
+
+When new items are appended while the scroll position is within `40` pixels of the bottom, the container advances to keep the newest item visible. If the user has scrolled further up, their reading position is preserved.
+
+## Scrollbar visibility and gutter
+
+The default scrollbar is 7 pixels wide, overlays the right edge of the container, and appears only when content overflows:
+
+- **`.scrollbar_gutter(12)`**: Reserves 12 pixels on the right edge so the overlay scrollbar never covers text.
+- **`.scrollbar_visible(false)`**: Hides the scrollbar while keeping mouse-wheel scrolling active. Pass a closure to reveal the scrollbar only on hover:
+
+```rust
+let inside = signal(false);
+column((1..=40).map(|n| label(format!("Line {n}"))))
+    .height(160)
+    .scrollable(signal(0))
+    .scrollbar_visible(move || inside.get())
+    .on_hover(move |on| inside.set(on))
+```
+
+## Edge fades
+
+Apply `.fade_edges(EdgeFade::scroll(px))` to fade overflowing top and bottom edges smoothly:
+
+<div class="vitreo-pair">
+
+```rust
+let scroll = signal(40);
+column((1..=30).map(|n| label(format!("Line {n}"))))
+    .height(150)
+    .padding(16)
+    .gap(6)
+    .scrollable(scroll)
+    .fade_edges(EdgeFade::scroll(24))
+```
+
+<WindowShot src="../img/lists-fade.png" alt={"A scrolled list with 24 px top and bottom edge fades"} width={260} height={150} />
+
+</div>
+
+Each edge fades only when content extends past it—at scroll offset `0`, the top edge remains sharp.
+
+## Scroll events and bounds
+
+`.on_scroll(|offset| ...)` runs whenever the user scrolls with the wheel or drags the scrollbar. It does not fire when application code calls `scroll.set(...)`.
+
+To query the maximum scroll offset, clone the element handle and call `.scroll_max()`:
+
+```rust
+let at = signal(0);
+let list = column((1..=80).map(|n| label(format!("Line {n}"))))
+    .flex(1)
+    .scrollable(at);
+let same = list.clone();
+column([
+    list,
+    button("Where am I?", move || {
+        println!("{} of {}", at.get(), same.scroll_max());
+    }),
+])
+```
+
+:::caution
+Never capture a cloned handle of a scrollable container inside one of its own event handlers; doing so creates an `Rc` reference cycle that leaks the subtree.
+:::
+
+## Horizontal scrolling
+
+Enable horizontal scrolling on a `column` with `.scrollable_x(signal)` using `Signal<ScrollX>`:
+
+```rust
+let sx = signal(ScrollX::default());
+let tabs = row((1..=12).map(|n| label(format!("Tab {n}")).padding(10))).gap(8);
+column([tabs])
+    .width(260)
+    .scrollable_x(sx)
+    .fade_edges(move || sx.get().fade(24))
+```
+
+Users scroll horizontally with <kbd>Shift</kbd>+wheel or a horizontal tilt wheel. Because vitreo does not render a horizontal scrollbar, `.fade_edges(move || sx.get().fade(24))` provides a visual overflow cue. Use `sx.get().max()` for the upper bound and `sx.set(sx.get().moved(80))` to step programmatically from arrow buttons.
+
+## Virtualizing large lists
+
+`.each` constructs every row upfront. For lists with hundreds or thousands of rows, use `.each_lazy(items, key, estimate_height, view)`:
+
+```rust
+let scroll = signal(0);
+column([])
+    .each_lazy(
+        || (1..=10_000).collect::<Vec<u32>>(),
+        |n| *n,
+        |_| 26,
+        |n| label(format!("Row {n}")).height(26),
+    )
+    .height(300)
+    .scrollable(scroll)
+```
+
+Only rows near the visible viewport are constructed; off-screen rows occupy placeholder boxes using the estimated height (or their last measured height once visited).
+
+- **Non-zero height estimate**: Never return `0` from the estimate closure—zero-height placeholders place every row inside the viewport and force eager construction of the entire list.
+- **Ephemeral row state**: Rows scrolled far out of view are dropped and recreated when revisited, resetting any [`local`](../local-state/) state inside them. Store persistent per-row state in an external signal keyed by item ID.
+- **Eager threshold**: Lists with fewer than 32 items—or lists placed inside a `row`—build all rows eagerly.
+
+## Fine-grained row updates
+
+When an item in `.each` changes, its entire row rebuilds. For rows with frequently updating fields (such as progress indicators or live counters), use `.each_item`, which passes a reactive `Item<T>` handle to the row closure:
+
+```rust
+fn jobs(list: Signal<Vec<Job>>) -> Element {
+    column([]).each_item(move || list.get(), |j| j.id, |item| {
+        let pct = item.clone();
+        row([
+            text(move || item.with(|j| j.name.clone())),
+            text(move || pct.with(|j| format!("{}%", j.done))),
+        ])
+        .gap(12)
+    })
+}
+```
+
+Updating `done` re-runs only the second `text` closure without rebuilding the row.
+
+## Forwarding wheel events from overlays
+
+Forward mouse-wheel turns from a sibling overlay or pinned header to a scrollable list with `.wheel_to(&list)`:
+
+```rust
+let list = column((1..=60).map(|n| label(format!("Line {n}"))))
+    .height(200)
+    .scrollable(signal(0));
+let banner = row([label("Pinned")]).padding(8).wheel_to(&list);
+column([banner, list])
+```
+
+To intercept wheel events for custom controls before scrolling runs, attach `.on_wheel(|px| ...)` and return `true` to consume the event.
+
+For all scrolling methods, see [Layout properties](../layout-reference/). For scroll performance guidelines, see [Performance](../speed/).

@@ -1,0 +1,150 @@
+---
+title: "In-page search"
+description: "Highlight search matches across scoped text elements, navigate active results, scroll to matches, and highlight spoken words during text-to-speech playback."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">Highlight search matches across scoped text elements, navigate active results, scroll to matches, and highlight spoken words during text-to-speech playback.</p>
+
+Mark searchable subtrees with `.find_scope` and configure the active query and highlight colors with `set_find`:
+
+<div class="vitreo-pair">
+
+```rust
+set_find(Some(Find {
+    text: "apple".into(),
+    active: None,
+    colors: (0x11111B, 0xF9E2AF),
+    active_colors: (0x11111B, 0xFAB387),
+}));
+column([label("An apple a day"), label("One more apple")])
+    .find_scope(1)
+    .padding(16)
+```
+
+<WindowShot src="../img/find-first.png" alt={"Two lines of text with every occurrence of the word apple highlighted in yellow"} width={260} height={72} />
+
+</div>
+
+`.find_scope(id)` enables search highlighting for an element and all of its descendants using an arbitrary `u64` identifier. `colors` and `active_colors` each take a `(foreground, background)` RGB tuple. Highlights are painted as an overlay—the underlying text elements and layout remain unchanged.
+
+## Interactive search input
+
+Wrap `set_find` in a helper function when updating search highlights dynamically:
+
+```rust
+fn mark(words: &str, active: Option<(u64, usize)>) {
+    set_find(Some(Find {
+        text: words.to_string(),
+        active,
+        colors: (0x11111B, 0xF9E2AF),
+        active_colors: (0x11111B, 0xFAB387),
+    }));
+}
+```
+
+Invoke the helper from an input's `.on_change` handler:
+
+<div class="vitreo-pair tall">
+
+```rust
+column([
+    input("find", "", "Find").on_change(|typed| mark(&typed, Some((1, 0)))),
+    column([label("An apple a day"), label("One more apple")]).find_scope(1),
+])
+.gap(12)
+.padding(16)
+```
+
+<WindowShot src="../img/find-typed.png" alt={"Search input containing apple with the first match highlighted in orange and the second in yellow"} width={260} height={116} />
+
+</div>
+
+The `active` field identifies the currently focused match as `Option<(u64, usize)>`—a `(scope_id, match_index)` pair with 0-based indexing. Matching is case-insensitive, and an empty query string clears all highlights.
+
+## Counting and navigating matches
+
+vitreo does not track total match counts internally. Use `matches_in`—which applies the same matching rules as `set_find`—to collect the `(scope_id, match_index)` coordinates across your text blocks:
+
+```rust
+const PAGE: [&str; 3] = ["An apple a day", "One more apple", "Apple pie and pineapple"];
+
+fn matches(words: &str) -> Vec<(u64, usize)> {
+    let mut found = Vec::new();
+    for (n, line) in (0..).zip(PAGE) {
+        found.extend((0..matches_in(line, words).len()).map(|nth| (n, nth)));
+    }
+    found
+}
+```
+
+Assign each searchable line its own `.find_scope(n)` ID, track the current match index in a signal, and synchronize `set_find` with [`.watch`](../watching/):
+
+<div class="vitreo-pair tall">
+
+```rust
+let (words, at) = (signal(String::new()), signal(0));
+let count = move || matches(&words.get()).len();
+let next = move || at.set((at.get() + 1) % count().max(1));
+column([
+    row([
+        input("find", words, "Find").on_change(move |_| at.set(0)).on_submit(next).flex(1),
+        text(move || format!("{} of {}", (at.get() + 1).min(count()), count())),
+    ])
+    .gap(10)
+    .items_center(),
+    column((0..).zip(PAGE).map(|(n, line)| label(line).find_scope(n))),
+])
+.watch(
+    move || (words.get(), at.get()),
+    |(words, at)| mark(&words, matches(&words).get(at).copied()),
+)
+.gap(12)
+.padding(16)
+```
+
+<WindowShot src="../img/find-next.png" alt={"Search input with apple and a 3 of 4 counter above four highlighted matches with the third active in orange"} width={300} height={136} />
+
+</div>
+
+Pressing <kbd>Enter</kbd> invokes `.on_submit(next)` to advance through matches and wrap around to the beginning.
+
+## Scrolling to the active match
+
+After `set_find` paints, `active_match_rect()` returns the active match's bounding rectangle in window coordinates. Read it inside `win::defer` so the paint pass has already executed:
+
+```rust
+win::defer(|| {
+    if let Some(r) = active_match_rect() {
+        println!("active match is at y = {}", r.y);
+    }
+});
+```
+
+## Read-aloud word highlighting
+
+Use `set_reading` to highlight a single word inside a `.find_scope` independently of `set_find`, allowing search results and read-aloud highlighting to coexist:
+
+<div class="vitreo-pair">
+
+```rust
+let line = "To be or not to be";
+set_reading(Some(Reading {
+    scope: 1,
+    block: (line.into(), 0),
+    word: ("be".into(), 1),
+    colors: (0x11111B, 0x89B4FA),
+}));
+column([label(line)]).find_scope(1).padding(16)
+```
+
+<WindowShot src="../img/find-reading.png" alt={"The sentence To be or not to be with the second occurrence of be highlighted in blue"} width={280} height={72} />
+
+</div>
+
+- **`block`**: Identifies the target paragraph text and its 0-based occurrence index within the scope (`0` for the first match).
+- **`word`**: Identifies the target word and its 0-based occurrence index within that paragraph (`1` for the second `"be"`).
+
+Call `set_reading(None)` to clear the highlight. For the full API reference, see [Text and inputs](../text-reference/).

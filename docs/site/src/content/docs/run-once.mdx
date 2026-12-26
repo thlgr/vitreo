@@ -1,0 +1,127 @@
+---
+title: "Run-once execution"
+description: "vitreo calls your app function once to construct a retained UI tree. Subsequent updates run only the reactive closures whose signals changed, never the entire tree."
+---
+
+import WindowShot from '../../components/WindowShot.astro';
+
+
+<p class="vitreo-lead">vitreo calls your `app` function once to construct a retained UI tree. Subsequent updates run only the reactive closures whose signals changed, never the entire tree.</p>
+
+<div class="vitreo-pair tall">
+
+```rust
+println!("Building the window");
+
+let count = signal(0);
+column([
+    text(move || format!("Pressed: {}", count.get())),
+    button("Press me", move || count.set(count.get() + 1)),
+])
+.padding(16)
+.gap(8)
+```
+
+<WindowShot src="../img/run-once-count.png" alt={"Window displaying \"Pressed: 3\" above a \"Press me\" button"} width={300} height={110} />
+
+</div>
+
+No matter how many times you click the button, `"Building the window"` prints only once. Unlike virtual-DOM frameworks that re-run component functions on every state change and diff the output, vitreo retains the constructed elements and re-executes only the closures attached to them.
+
+## Static values vs. reactive closures
+
+Most styling and layout methods accept either a static value or a reactive closure:
+
+- **Static value**: Evaluated once during construction and never updated.
+
+```rust
+label("Ready").background(0x2B2E35)
+```
+
+- **Reactive closure**: Evaluated on mount and re-run automatically whenever any [signal](../signals/) it reads changes.
+
+```rust
+label("Ready").background(move || if busy.get() { 0xF38BA8 } else { 0x2B2E35 })
+```
+
+Colors, sizes, padding, borders, and positions all follow this dual value-or-closure pattern. Text is the one exception with distinct constructors: `label` takes a static string, while `text` takes a reactive closure.
+
+## Dynamic branching with reactive
+
+Because `app` runs once, plain `if` expressions outside a closure are evaluated only at startup:
+
+```rust
+let signed_in = signal(false);
+if signed_in.get() {
+    label("Welcome back")
+} else {
+    label("Please sign in")
+}
+```
+
+When `signed_in` later becomes `true`, the UI stays on `"Please sign in"`. Wrap conditional subtrees in `reactive` so vitreo re-evaluates the branch when its signals change:
+
+```rust
+let signed_in = signal(false);
+reactive(move || {
+    if signed_in.get() {
+        label("Welcome back")
+    } else {
+        label("Please sign in")
+    }
+})
+```
+
+## Choosing the right reactive scope
+
+Use the narrowest reactive primitive that fits the change. Broader scopes discard and rebuild more of the tree:
+
+| What changes | Recommended API |
+| --- | --- |
+| Text content only | `text(move \|\| …)` |
+| A single property (color, width, padding) | Pass a closure to that property method |
+| Element visibility | `.visible(move \|\| …)` |
+| Multiple properties together | `.bind(move \|el\| …)` |
+| Items in a list | `.each(…)` — see [Lists and keys](../keys/) |
+| Entirely different subtree | `reactive(move \|\| …)` |
+
+`reactive` drops everything it previously built and reconstructs the subtree from scratch, resetting open menus, in-progress animations, and internal state.
+
+Prefer `.visible` over `reactive` for showing and hiding elements. A hidden element remains in the tree with its state intact, and closures inside it stop running until it becomes visible again.
+
+## Fixed-at-mount APIs
+
+A few element properties accept only static values at construction time:
+
+- **`button` labels**: Fixed at mount. For dynamic button text, build a clickable `text` element with `.on_click`.
+- **`column` and `row` child lists**: Fixed at mount. Use `.each` to add or remove items dynamically, or `.visible` to toggle individual children.
+- **`canvas` draw closures**: Not tracked as reactive scopes. Wrap the `canvas` in `reactive` if its drawing depends on signals.
+
+For example, a button with reactive text:
+
+<div class="vitreo-pair tall">
+
+```rust
+let on = signal(false);
+text(move || if on.get() { "Turn it off".to_string() } else { "Turn it on".to_string() })
+    .padding(10)
+    .background(0x2B2E35)
+    .on_click(move || on.set(!on.get()))
+```
+
+<WindowShot src="../img/run-once-toggle.png" alt={"Clickable button displaying \"Turn it off\""} width={220} height={70} />
+
+</div>
+
+## Trade-offs
+
+Run-once execution makes update cost proportional to the change rather than the size of the UI—updating one value runs one closure whether the window contains ten elements or ten thousand. It also keeps `app` predictable: opening files, starting timers, and allocating signals execute once in top-to-bottom order.
+
+:::tip
+Passing a static value where you intended a reactive closure still compiles without warnings—the UI simply never updates. When an element appears frozen, verify that the signal is read *inside* a closure rather than evaluated eagerly before it.
+:::
+
+## Next steps
+
+- Render dynamic collections efficiently with [Lists and keys](../keys/).
+- Trace how dirty closures flow into layout and painting in [Update cycle](../updates/).

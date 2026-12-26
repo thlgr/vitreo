@@ -1,0 +1,115 @@
+---
+title: "Text and inputs"
+description: "API reference for typography, fonts, rich text spans, editable text inputs, text selection, in-page search, and reading highlights. For guides, see Typography and text, Text inputs and forms, and In-p"
+---
+
+
+<p class="vitreo-lead">API reference for typography, fonts, rich text spans, editable text inputs, text selection, in-page search, and reading highlights. For guides, see [Typography and text](../text/), [Text inputs and forms](../inputs/), and [In-page search](../find/).</p>
+
+## Text styling and wrapping
+
+Unless noted, methods accept a plain value or a reactive closure (`Property<T>`). Text-only methods panic if called on a container or non-text leaf.
+
+| Method | Description |
+| --- | --- |
+| `.font_size(px)` | Font size in whole pixels (`label`, `text`, `rich`, `rich_text`, `button`, `input`). Default: `15` (`element::BASE_FONT`). |
+| `.font_weight(w)` | Font weight `1..=999` (400 regular, 600 semibold, 700 bold) on text-bearing elements. Default: `400`. |
+| `.font_face(face)` | Font family (`Face`) on text-bearing elements. Default: `Face::Ui`. |
+| `.italic()` | Enables italic styling (`label`, `text` only). Takes no arguments. |
+| `.strike()` | Enables strikethrough styling (`label`, `text` only). Takes no arguments. |
+| `.letter_spacing(px)` | Extra `f32` pixel spacing after each character (`label`, `text` only). Default: `0.0`. |
+| `.line_height(px)` / `.line_height_px(f)` | Fixed line height in `i32` or `f32` pixels (`label`, `text`, `rich`, `rich_text`, `input`). `0` uses the font's natural height. |
+| `.text_align(align)` | `TextAlign::Left` (default), `Center`, or `Right` (`label`, `text`, and single-line `input`). |
+| `.white_space(ws)` | `WhiteSpace::NoWrap` (default on `label`/`text`) or `WhiteSpace::Normal` (default on `rich`/`rich_text`). |
+| `.text_wrap(mode)` | `TextWrap::Wrap` (default), `Pretty`, or `Balance` (`label`, `text`; plain value only). |
+| `.line_clamp(lines)` | Enables wrapping and truncates at `lines` with `…` (`0` = unlimited; `label`, `text`; plain value only). |
+| `.text_ellipsis(on)` | Truncates a single line with `…` (`label`, `text`). Default: `false`. |
+| `.text_ellipsis_at(where)` | Truncates using `Ellipsis::End`, `Start`, or `Before(n)` (`label`, `text`). |
+
+## Fonts
+
+| API | Description |
+| --- | --- |
+| `Face` | Variants: `Face::Ui`, `Mono`, `Emoji`, `Symbol`, `Named(&'static str)`. Helpers: `Face::named(&str)`, `face.name()`. |
+| `load_font(path)` | Loads a TrueType or OpenType font file and returns `io::Result<Font>`. Keep the `Font` handle alive (dropping unloads the font on Windows). |
+| `text::set_ui_font(name)` / `text::set_mono_font(name)` | Sets the application-wide `Face::Ui` or `Face::Mono` family (`&'static str`). |
+| `text::ui_font()` / `text::mono_font()` | Returns `Option<&'static str>` configured by the setters above. |
+
+## Rich text spans
+
+`rich(Vec<Span>)` and `rich_text(FnMut() -> Vec<Span>)` render `Span` lists. All `Span` methods take plain values.
+
+| API | Description |
+| --- | --- |
+| `Span::new(text)` | Creates a span (`\n` starts a new line). |
+| `.color(c)` / `.size(px)` / `.weight(w)` / `.face(f)` / `.mono()` | Overrides text color, size, weight, or font family for this span. |
+| `.italic()` / `.strike()` / `.underline()` / `.nowrap()` | Enables italic, strikethrough, underline, or prevents line breaks within the span. |
+| `.chip(bg, border, radius, pad_x)` | Renders an inline pill behind the span (`border: Option<u32>`). Never wraps. |
+| `.on_click(f)` | Makes the span a clickable link with a pointer (hand) cursor. |
+
+## Text inputs (`input`)
+
+Input-only methods panic if called on any other element. Character indices are counted in `char` units starting at `0`.
+
+| API | Description |
+| --- | --- |
+| `input(key, value, placeholder)` | Creates an editable field. `value` accepts an initial string or `Signal<String>` (`element::InputValue`). |
+| `.multiline(on)` | Enables multiple lines and text wrapping. Default: `false`. |
+| `.enter_newline(on)` | In multiline inputs, <kbd>Enter</kbd> inserts a newline and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> submits. Default: `false`. |
+| `.auto_height(min, max)` | Grows multiline height between `min` and `max` pixels (plain values only). Panics if `min > max`. |
+| `.resizable()` | Adds a bottom-right drag handle to resize a multiline input within `auto_height` bounds. |
+| `.masked(on)` | Enables password masking (dots; blocks copy, cut, and screen-reader value exposure). Default: `false`. |
+| `.disabled(on)` | Disables editing, focus, and clicks without changing visual styling. Default: `false`. |
+| `.max_len(n)` | Caps typed and pasted character count. Default: `usize::MAX`. |
+| `.placeholder(s)` / `el.set_placeholder(s)` | Replaces the empty-field placeholder text. |
+| `.placeholder_color(c)` | Placeholder text color. Default: `0x848B96` over light, `0x747B87` over dark. |
+| `.focus_border(c)` | Draws a 1 px border in color `c` while focused (replaces `.border`). Default: a 2 px ring, unless the input has its own `.border` or no visible background. |
+| `.selection_color(c)` | Highlight color behind selected text (default in `input`: `0xB9D1F5` over light, `0x2F5488` over dark). |
+| `.on_change(f)` | Runs `f(String)` after user edits and `replace_in` (not when the app mutates the signal). |
+| `.on_type(f)` | Calls `f(char) -> bool` before inserting a typed character; return `true` to block insertion. |
+| `.on_submit(f)` / `.on_escape(f)` | Runs `f()` on submit (<kbd>Enter</kbd> / <kbd>Ctrl</kbd>+<kbd>Enter</kbd>) or <kbd>Esc</kbd>. |
+| `.on_caret(f)` | Runs `f(usize)` whenever the caret moves or text changes. |
+| `.on_copy(f)` | Transforms copied or cut text (`Fn(String) -> String`). |
+| `.inline(f)` | Maps placeholder `char`s to `Option<Inline>` (`{ width: i32, draw: Rc<dyn Fn(Rect)> }`). |
+| `.styled(f)` | Multiline syntax and rich styling callback: `Fn(&[char], (usize, usize)) -> InputStyle`. |
+
+### Styled input types and field helpers
+
+| API | Description |
+| --- | --- |
+| `InputStyle { runs, blocks }` | Return type of `.styled`. Fields: `runs: Vec<InputRun>`, `blocks: Vec<InputBlock>`. |
+| `InputRun::look(start, end, look)` | Styles characters `start..end` (`RunShow::Look`) with `RunLook` (`weight`, `italic`, `strike`, `face`, `size`, `fg`, `bg`, `pad`). |
+| `InputRun::hidden(start, end, before, after)` | Hides characters (such as markdown delimiters); `before` and `after` control caret stops. |
+| `InputRun::stand(start, end, inline, before, after)` | Replaces characters with an `Inline` drawing (`RunShow::Stand`). |
+| `InputBlock` | Whole-line block styling (`start`, `end`, `indent`, `right`, `above`, `below`, `line_height`, `draw`). |
+| `element::select_all(key)` | Selects all text in input `key`. |
+| `element::set_caret(key, n)` | Sets caret position for the next update/layout (`usize::MAX` moves to end). |
+| `element::caret_of(key)` / `caret_line(key)` / `selection_of(key)` | Reads the last caret index, `(line, total_lines)`, or `(start, end)` selection range. |
+| `element::replace_in(key, range, with, ends)` | Replaces `range` with `with` as a single undoable edit and sets selection to `ends`. Returns `bool`. |
+| `element::forget_input(key)` | Clears stored text, caret, selection, and undo history for `key`. |
+
+## Text selection and copy
+
+| API | Description |
+| --- | --- |
+| `.selectable()` | Any element. Enables drag-selection and copying of text within the element. |
+| `.unselectable()` | Any element. Excludes its text from an enclosing `.selectable()` and from `set_find`. |
+| `.selection_color(c)` | On non-input elements, sets the highlight color (40% alpha, default `select::DEFAULT_COLOR`) and enables `.selectable()`. |
+| `.copy_as(f)` | On a container inside `.selectable()`: customizes copied text via `Fn(CopyPart) -> String` (`CopyPart` has `plain`, `whole`, `alone`, `leaves: Vec<CopyLeaf>`). |
+| `selected_text()` / `selected_plain_text()` | Returns `Option<String>` of the active selection, with or without `copy_as` transforms. |
+| `clear_selection()` | Clears the active selection. |
+| `selection_changes()` | `Signal<u32>` that increments whenever a selection completes or clears. |
+| `selection_rects()` | Returns `Vec<Rect>` of the active selection's line boxes. |
+| `select::select_all()` | Selects all text in the last-clicked `.selectable()` element. |
+| `set_on_copy(f)` | Application-wide `Fn(&str) -> bool` hook on <kbd>Ctrl</kbd>+<kbd>C</kbd>; return `true` if you wrote to the clipboard directly. |
+
+## In-page search and reading highlight
+
+| API | Description |
+| --- | --- |
+| `.find_scope(id)` | Marks an element (`id: u64`) as searchable by `set_find` and `set_reading`. Do not nest scopes. |
+| `set_find(Option<Find>)` | Highlights matches across scopes. `Find { text, active: Option<(u64, usize)>, colors, active_colors }`. |
+| `matches_in(text, needle)` | Returns case-insensitive non-overlapping `Vec<(usize, usize)>` character ranges. |
+| `active_match_rect()` | Returns `Option<Rect>` of the active match after painting (read inside `win::defer`). |
+| `set_reading(Option<Reading>)` | Highlights a single word independently of `set_find`. `Reading { scope, block: (String, usize), word: (String, usize), colors }`. |
+| `reading_rect()` | Returns `Option<Rect>` of the highlighted reading word after painting (read inside `win::defer`). |
