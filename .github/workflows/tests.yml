@@ -1,0 +1,62 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Direct3D 11 runs on WARP here. There is no Vulkan driver, so the GPU tests of vitreo-wgpu skip themselves.
+  windows:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo check --workspace --all-targets --locked
+      - run: cargo check --workspace --all-targets --all-features --locked
+      - run: cargo test --workspace --lib --locked -- --test-threads=1
+
+  # Mesa draws on the CPU: lavapipe for Vulkan, llvmpipe for OpenGL.
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      LIBGL_ALWAYS_SOFTWARE: 1
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libegl1 libgl1 libgl1-mesa-dri libx11-6 libxrandr2 libfreetype6 libfontconfig1 fonts-dejavu-core xvfb xauth
+      - run: cargo check --workspace --all-targets --locked
+      - run: cargo check --workspace --all-targets --all-features --locked
+      - run: cargo test --workspace --exclude vitreo-wgpu --lib --locked -- --test-threads=1
+      - name: vitreo-wgpu on Vulkan and OpenGL
+        shell: bash
+        run: |
+          for api in vulkan gl; do
+            WGPU_BACKEND=$api cargo test -p vitreo-wgpu --lib --locked -- --test-threads=1 --show-output | tee "$api.log"
+            if grep -q "there is no wgpu adapter" "$api.log"; then echo "::error::no $api adapter"; exit 1; fi
+          done
+      - name: A window on Vulkan and OpenGL
+        shell: bash
+        run: |
+          cargo build --example backend_contract --locked
+          xvfb-run -a timeout 60 target/debug/examples/backend_contract
+          for api in vulkan gl; do
+            WGPU_BACKEND=$api xvfb-run -a timeout 60 target/debug/examples/backend_contract --wgpu
+          done
+
+  # Metal is only drawn off screen: vitreo has no host for macOS.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test -p vitreo-wgpu --lib --locked -- --test-threads=1
