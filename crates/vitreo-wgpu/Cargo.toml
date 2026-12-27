@@ -1,0 +1,21 @@
+[package]
+name = "vitreo-wgpu"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "wgpu drawing backend for vitreo"
+
+[dependencies]
+vitreo-core = { path = "../vitreo-core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "gles"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal"] }
+
+[dev-dependencies]
+vitreo-conformance = { path = "../vitreo-conformance" }

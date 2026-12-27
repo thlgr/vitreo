@@ -11,8 +11,9 @@ exclude = ["bench", "crates/vitreo-web", "docs", "etc"]
 
 [features]
 default = ["gpu", "text", "images"]
-gpu = ["d3d11"]
+gpu = ["d3d11", "wgpu"]
 d3d11 = ["dep:vitreo-d3d11"]
+wgpu = ["dep:vitreo-wgpu"]
 text = ["directwrite", "freetype"]
 directwrite = ["dep:vitreo-directwrite"]
 freetype = ["dep:vitreo-freetype"]
@@ -33,6 +34,7 @@ vitreo-directwrite = { path = "crates/vitreo-directwrite", optional = true }
 vitreo-wic = { path = "crates/vitreo-wic", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+vitreo-wgpu = { path = "crates/vitreo-wgpu", optional = true }
 vitreo-freetype = { path = "crates/vitreo-freetype", optional = true }
 vitreo-image-rs = { path = "crates/vitreo-image-rs", optional = true }
 
@@ -41,10 +43,12 @@ vitreo-image = { path = "crates/vitreo-image" }
 
 [target.'cfg(windows)'.dev-dependencies]
 vitreo-d3d11 = { path = "crates/vitreo-d3d11" }
+vitreo-wgpu = { path = "crates/vitreo-wgpu" }
 vitreo-directwrite = { path = "crates/vitreo-directwrite" }
 vitreo-wic = { path = "crates/vitreo-wic" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+vitreo-wgpu = { path = "crates/vitreo-wgpu" }
 vitreo-freetype = { path = "crates/vitreo-freetype" }
 vitreo-image-rs = { path = "crates/vitreo-image-rs" }
 

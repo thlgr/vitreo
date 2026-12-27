@@ -22,7 +22,7 @@ mod demo {
     static IMAGE_PATH: OnceLock<PathBuf> = OnceLock::new();
     static SURFACE_LOSS_INJECTED: AtomicBool = AtomicBool::new(false);
     static DEVICE_LOSS_INJECTED: AtomicBool = AtomicBool::new(false);
-    static D3D11_MODE: AtomicBool = AtomicBool::new(false);
+    static EXTERNAL_MODE: AtomicBool = AtomicBool::new(false);
 
     #[derive(Default)]
     struct Stats {
@@ -219,7 +219,7 @@ mod demo {
         let count = signal(0);
         let activate: Rc<dyn Fn()> = Rc::new(move || count.set(count.get() + 1));
         let button_activate = activate.clone();
-        if D3D11_MODE.load(Ordering::Acquire) {
+        if EXTERNAL_MODE.load(Ordering::Acquire) {
             let timer_activate = activate.clone();
             win::after(120, move || timer_activate());
             win::after(500, win::quit);
@@ -261,10 +261,11 @@ mod demo {
         let factory: Factory<NativeWindow> = match mode {
             #[cfg(target_os = "windows")]
             Some("--d3d11") => vitreo_d3d11::backend,
+            Some("--wgpu") => vitreo_wgpu::backend,
             _ => create_backend,
         };
         let external_mode = mode.is_some();
-        D3D11_MODE.store(external_mode, Ordering::Release);
+        EXTERNAL_MODE.store(external_mode, Ordering::Release);
         #[cfg(target_os = "windows")]
         vitreo_image::set_decoder(vitreo_wic::decode);
         #[cfg(target_os = "linux")]
@@ -342,6 +343,6 @@ mod demo {
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn main() -> std::io::Result<()> {
-    let mode = std::env::args().find(|arg| arg == "--d3d11");
+    let mode = std::env::args().find(|arg| arg == "--wgpu" || (cfg!(windows) && arg == "--d3d11"));
     demo::run(mode.as_deref())
 }
