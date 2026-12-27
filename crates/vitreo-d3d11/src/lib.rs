@@ -2,10 +2,11 @@
 #![cfg(windows)]
 
 mod backend;
+#[cfg(all(test, windows))]
+mod conformance;
 mod device;
 mod draw;
 mod effects;
 mod ffi;
-mod present;
 
 pub use backend::{backend, copy_frame, device, show_frame};

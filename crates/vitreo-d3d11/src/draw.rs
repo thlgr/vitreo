@@ -9,6 +9,7 @@ use super::ffi::{
 };
 use vitreo_core::com::{method, ComPtr};
 use vitreo_core::render::{Color as RenderColor, Filter, GlyphKind, LcdParams, Pixels as RenderPixels, Rect as RenderRect};
+use vitreo_core::render::support::{corner_squares, render_color, rgba, target_local};
 use vitreo_core::Rect;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -69,12 +70,6 @@ pub(super) struct SurfaceSlot {
     pub(super) at: Instant,
 }
 
-pub(super) fn target_local(mut rect: Rect, origin: Rect) -> Rect {
-    rect.x -= origin.x;
-    rect.y -= origin.y;
-    rect
-}
-
 pub(super) struct ShadowSlot {
     pub(super) texture: GpuTexture,
     pub(super) bytes: usize,
@@ -88,17 +83,6 @@ pub(crate) struct Group {
     pub(super) rect: Rect,
     roi: Rect,
     corners: i32,
-}
-
-fn corner_squares(rect: Rect, r: i32) -> [(Rect, i32, i32); 4] {
-    let right = rect.x + rect.w - r;
-    let bottom = rect.y + rect.h - r;
-    [
-        (Rect { x: rect.x, y: rect.y, w: r, h: r }, 0, 0),
-        (Rect { x: right, y: rect.y, w: r, h: r }, r, 0),
-        (Rect { x: rect.x, y: bottom, w: r, h: r }, 0, r),
-        (Rect { x: right, y: bottom, w: r, h: r }, r, r),
-    ]
 }
 
 pub(crate) struct Draw {
@@ -469,6 +453,11 @@ impl Draw {
             method::<PSSetShaderResources>(context, 8)(context, GLYPH_SLOT, GLYPH_PAGES as u32, empty.as_ptr());
         }
         Ok(())
+    }
+
+    // An upload takes effect at once, so the draws that still want the old pixels go first.
+    pub(crate) fn flush_page(&mut self, device: &Device, page: *mut c_void) -> Result<(), String> {
+        if self.pages.contains(&page) { self.flush(device) } else { Ok(()) }
     }
 
     fn forget_pages(&mut self) {
@@ -1119,27 +1108,6 @@ impl Draw {
     }
 }
 
-pub(super) fn rgba(color: u32, alpha: f32) -> [f32; 4] {
-    [
-        channel(color, 16),
-        channel(color, 8),
-        channel(color, 0),
-        alpha,
-    ]
-}
-
-pub(crate) fn render_color(color: RenderColor) -> (u32, f32) {
-    let a = color[3] as u32;
-    if a == 0 {
-        return (0, 0.0);
-    }
-    let straight = |channel: u8| ((channel as u32 * 255 + a / 2) / a).min(255);
-    (
-        straight(color[0]) << 16 | straight(color[1]) << 8 | straight(color[2]),
-        a as f32 / 255.0,
-    )
-}
-
 fn scissor_rect(rect: Rect) -> ScissorRect {
     ScissorRect {
         left: rect.x,
@@ -1152,8 +1120,4 @@ fn scissor_rect(rect: Rect) -> ScissorRect {
 fn clear_target(device: &Device, rtv: *mut c_void) {
     let clear = [0.0f32; 4];
     unsafe { method::<ClearRenderTarget>(device.raw_context(), 50)(device.raw_context(), rtv, clear.as_ptr()) };
-}
-
-fn channel(color: u32, shift: u32) -> f32 {
-    ((color >> shift) & 255) as f32 / 255.0
 }

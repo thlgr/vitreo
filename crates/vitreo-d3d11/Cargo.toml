@@ -11,3 +11,6 @@ memtrace = ["vitreo-core/memtrace"]
 
 [dependencies]
 vitreo-core = { path = "../vitreo-core" }
+
+[dev-dependencies]
+vitreo-conformance = { path = "../vitreo-conformance" }

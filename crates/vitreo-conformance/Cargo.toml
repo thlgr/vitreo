@@ -1,0 +1,10 @@
+[package]
+name = "vitreo-conformance"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Pixel tests that any vitreo drawing backend has to pass"
+publish = false
+
+[dependencies]
+vitreo-core = { path = "../vitreo-core" }

@@ -1,7 +1,9 @@
 use super::device::{BindFlags, Device, DeviceOptions, Driver, GpuTexture, Native};
-use super::draw::{render_color, Draw as NativeDraw, Group};
-use super::present::{Presenter, Work};
-use vitreo_core::raster::blur_support;
+use super::draw::{Draw as NativeDraw, Group};
+use vitreo_core::render::support::{
+    convert_pixels, in_move_size_loop, native_scalar, reaches_corner, render_color, rounds, scroll_fits, Drawn, Draws,
+    Handed, Presenter, Work,
+};
 use vitreo_core::Rect as NativeRect;
 use vitreo_core::render::{
     self, Acquire, Backend, Config, Contents, Draw, Error, Format, Init, Limits, Load,
@@ -52,29 +54,15 @@ unsafe extern "system" {
         options: u32,
     ) -> i32;
     fn CloseHandle(handle: isize) -> i32;
-    fn GetCurrentThreadId() -> u32;
 }
 
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;
-}
-
-#[repr(C)]
-#[allow(dead_code)]
-struct GuiThreadInfo {
-    size: u32,
-    flags: u32,
-    windows: [isize; 6],
-    caret: [i32; 4],
-}
-
-const GUI_INMOVESIZE: u32 = 0x2;
 const WAIT_IDLE: u8 = 0;
 const WAIT_ACTIVE: u8 = 1;
 const WAIT_READY: u8 = 2;
 const FRAME_WAIT_MS: u32 = 50;
 const OCCLUDED_POLL_MS: u32 = 250;
+// Reserved, not committed: Present1 runs driver code whose stack depth vitreo does not control.
+const PRESENT_STACK: usize = 1 << 20;
 const INFINITE: u32 = u32::MAX;
 const DUPLICATE_SAME_ACCESS: u32 = 0x2;
 const WAIT_OBJECT_0: u32 = 0;
@@ -293,8 +281,8 @@ impl Gate {
 }
 
 pub(crate) struct Gpu {
-    device: Device,
-    draw: NativeDraw,
+    pub(crate) device: Device,
+    pub(crate) draw: NativeDraw,
     resources: IdMap<render::Id, GpuTexture>,
     opaque_targets: IdMap<render::Id, ()>,
     spare_targets: Vec<(GpuTexture, Instant)>,
@@ -335,26 +323,6 @@ impl Item {
     }
 }
 
-#[derive(Default)]
-struct Handed {
-    batches: Vec<render::Batch>,
-    spare: Vec<render::Batch>,
-}
-
-impl Handed {
-    fn take(&mut self, batch: &mut render::Batch, pending: bool) -> usize {
-        if !pending {
-            for mut read in self.batches.drain(..) {
-                read.clear();
-                self.spare.push(read);
-            }
-        }
-        let back = self.spare.pop().unwrap_or_default();
-        self.batches.push(std::mem::replace(batch, back));
-        self.batches.len() - 1
-    }
-}
-
 fn collect(items: &mut Vec<Item>, index: usize, batch: &render::Batch, scene: [u32; 2], unscrolled: &mut Vec<Pixels>) -> [u64; 3] {
     let mut counts = [0; 3];
     for step in &batch.steps {
@@ -372,66 +340,6 @@ fn collect(items: &mut Vec<Item>, index: usize, batch: &render::Batch, scene: [u
         }
     }
     counts
-}
-
-fn scroll_fits(scene: [u32; 2], source: Pixels, dy: i32) -> bool {
-    let [width, height] = scene;
-    !(source.x < 0
-        || source.y < 0
-        || source.w == 0
-        || source.h == 0
-        || source.w > width.saturating_sub(source.x as u32)
-        || source.h > height.saturating_sub(source.y as u32)
-        || dy == 0
-        || dy.unsigned_abs() >= source.h)
-}
-
-#[derive(Clone, Copy)]
-struct Drawn<'a> {
-    target: Target,
-    origin: [i32; 2],
-    load: Load,
-    damage: &'a [Pixels],
-    draws: Draws<'a>,
-}
-
-impl<'a> Drawn<'a> {
-    fn lent(pass: Pass<'a>) -> Self {
-        Self { target: pass.target, origin: pass.origin, load: pass.load, damage: pass.damage, draws: Draws::Lent(pass.draws) }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Draws<'a> {
-    Lent(&'a [Draw<'a>]),
-    Handed(&'a render::Batch, &'a [render::Op]),
-}
-
-impl<'a> Draws<'a> {
-    fn len(self) -> usize {
-        match self {
-            Draws::Lent(draws) => draws.len(),
-            Draws::Handed(_, ops) => ops.len(),
-        }
-    }
-
-    fn get(self, index: usize) -> Draw<'a> {
-        match self {
-            Draws::Lent(draws) => draws[index],
-            Draws::Handed(batch, ops) => batch.draw(&ops[index]),
-        }
-    }
-
-    fn after(self, index: usize) -> Self {
-        match self {
-            Draws::Lent(draws) => Draws::Lent(&draws[index..]),
-            Draws::Handed(batch, ops) => Draws::Handed(batch, &ops[index..]),
-        }
-    }
-
-    fn iter(self) -> impl Iterator<Item = Draw<'a>> {
-        (0..self.len()).map(move |index| self.get(index))
-    }
 }
 
 struct Waiter {
@@ -516,6 +424,10 @@ impl Drop for Waiter {
 
 /// Creates the Direct3D 11 executor; pass it to `Plugins::renderer`.
 pub fn backend(init: Init<win::NativeWindow>) -> Result<Box<dyn Backend>, Error> {
+    create(init).map(|backend| backend as Box<dyn Backend>)
+}
+
+pub(crate) fn create(init: Init<win::NativeWindow>) -> Result<Box<D3d11Backend>, Error> {
     let Init { window, size, wake } = init;
     let hwnd = window.hwnd();
     let options = DeviceOptions {
@@ -528,7 +440,7 @@ pub fn backend(init: Init<win::NativeWindow>) -> Result<Box<dyn Backend>, Error>
     let native = device.native();
     let gate = Gate { waitable: device.present_handle(), ready: false };
     let context_shared = device.context_shared();
-    let presenter = Presenter::<Gpu>::new(wake.clone()).ok().map(Rc::new);
+    let presenter = Presenter::<Gpu>::new(wake.clone(), PRESENT_STACK).ok().map(Rc::new);
     let gpu = Box::new(Gpu {
         device,
         draw,
@@ -612,19 +524,6 @@ fn in_flight<W: Work>(presenter: Option<&Presenter<W>>) -> bool {
     presenter.is_some_and(|presenter| presenter.wake_when_idle())
 }
 
-// Move/size loop ticks don't retry on wake, so frames there must block instead of returning Pending.
-fn in_move_size_loop() -> bool {
-    let mut info = GuiThreadInfo {
-        size: std::mem::size_of::<GuiThreadInfo>() as u32,
-        flags: 0,
-        windows: [0; 6],
-        caret: [0; 4],
-    };
-    // SAFETY: `info` is a GUITHREADINFO with its size set, borrowed for the call alone.
-    let found = unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) } != 0;
-    found && info.flags & GUI_INMOVESIZE != 0
-}
-
 impl D3d11Backend {
     fn acquire_frame(&mut self) -> Result<Acquire, Error> {
         if let Some(waiter) = &self.waiter {
@@ -675,7 +574,7 @@ impl D3d11Backend {
             })
     }
 
-    fn gpu(&mut self) -> &mut Gpu {
+    pub(crate) fn gpu(&mut self) -> &mut Gpu {
         if self.gpu.is_none() {
             self.home();
         }
@@ -729,7 +628,7 @@ impl D3d11Backend {
         self.absorb();
     }
 
-    fn settle(&mut self) -> Status {
+    pub(crate) fn settle(&mut self) -> Status {
         self.home();
         self.drain();
         self.deliver()
@@ -1049,6 +948,7 @@ impl Backend for D3d11Backend {
                     .resources
                     .get(&id)
                     .ok_or(Error::InvalidArgument("write to unknown resource ID"))?;
+                gpu.draw.flush_page(&gpu.device, texture.raw_srv()).map_err(draw_error)?;
                 let (x, y) = (region.x as u32, region.y as u32);
                 let result = if format == Format::Bgra8 {
                     gpu.device
@@ -1513,7 +1413,7 @@ impl Run<'_> {
         }
         let single = self.regions.len() == 1;
         let mut want = self.regions.iter().skip(1).fold(self.regions[0], |a, b| a.union(*b));
-        let mut inside = true;
+        let mut inside = single || self.regions.iter().any(|region| region.contains_rect(want));
         for (index, op) in pass.draws.iter().enumerate() {
             match op {
                 Draw::PushClip { rect, radius } => {
@@ -1642,88 +1542,6 @@ impl Run<'_> {
     }
 }
 
-// Skip offscreen rounded-clip group when no draw touches a visible corner square.
-fn reaches_corner(draws: Draws<'_>, rect: NativeRect, radius: i32, visible: NativeRect) -> bool {
-    let r = radius.clamp(0, (rect.w / 2).min(rect.h / 2).max(0));
-    let corners = [
-        NativeRect { x: rect.x, y: rect.y, w: r, h: r },
-        NativeRect { x: rect.x + rect.w - r, y: rect.y, w: r, h: r },
-        NativeRect { x: rect.x, y: rect.y + rect.h - r, w: r, h: r },
-        NativeRect { x: rect.x + rect.w - r, y: rect.y + rect.h - r, w: r, h: r },
-    ]
-    .map(|corner| corner.intersect(visible));
-    let touches = |bounds: NativeRect| {
-        corners.iter().any(|corner| {
-            let hit = corner.intersect(bounds);
-            hit.w > 0 && hit.h > 0
-        })
-    };
-    let mut clips = vec![visible];
-    for op in draws.iter() {
-        let clip = *clips.last().unwrap();
-        let bounds = match op {
-            Draw::PushClip { rect, .. } => {
-                clips.push(clip.intersect(rect.to_pixel_rect()));
-                continue;
-            }
-            Draw::PopClip => {
-                clips.pop();
-                if clips.is_empty() {
-                    return false;
-                }
-                continue;
-            }
-            Draw::Text { glyphs, .. } => {
-                if glyphs.iter().any(|glyph| touches(glyph.dst.to_pixel_rect().intersect(clip))) {
-                    return true;
-                }
-                continue;
-            }
-            Draw::Fill { rect, .. }
-            | Draw::Stroke { rect, .. }
-            | Draw::Wedge { rect, .. }
-            | Draw::Radial { rect, .. }
-            | Draw::Backdrop { rect, .. } => rect.to_pixel_rect(),
-            Draw::Image { dst, .. } => dst.to_pixel_rect(),
-            Draw::Shadow { rect, inset: true, .. } => rect.to_pixel_rect(),
-            Draw::Shadow { rect, offset, blur, spread, .. } => {
-                let mut shadow = rect.to_pixel_rect();
-                shadow.x += native_scalar(offset[0]);
-                shadow.y += native_scalar(offset[1]);
-                shadow.inflate(blur_support(native_scalar(blur)) + native_scalar(spread) + 1)
-            }
-        };
-        if touches(bounds.intersect(clip)) {
-            return true;
-        }
-    }
-    true
-}
-
-fn rounds(rect: NativeRect, radius: i32, clip: NativeRect) -> bool {
-    let r = radius.clamp(0, (rect.w / 2).min(rect.h / 2).max(0));
-    if r == 0 {
-        return false;
-    }
-    let inside_x = clip.x >= rect.x + r && clip.x + clip.w <= rect.x + rect.w - r;
-    let inside_y = clip.y >= rect.y + r && clip.y + clip.h <= rect.y + rect.h - r;
-    !(inside_x || inside_y)
-}
-
-fn convert_pixels(format: Format, region: Pixels, stride: usize, bytes: &[u8]) -> Vec<u32> {
-    let (w, h) = (region.w as usize, region.h as usize);
-    let row_bytes = w * format.bytes_per_pixel();
-    let mut pixels = vec![0u32; w * h];
-    for y in 0..h {
-        format.decode_row_bgra(&bytes[y * stride..y * stride + row_bytes], &mut pixels[y * w..(y + 1) * w]);
-    }
-    pixels
-}
-
-fn native_scalar(value: f32) -> i32 {
-    value.round().clamp(i32::MIN as f32, i32::MAX as f32) as i32
-}
-
 fn draw_error(error: String) -> Error {
     let code = error
         .split_once("HRESULT 0x")
@@ -1788,7 +1606,7 @@ mod tests {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = woke.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send(());
         });
-        let presenter = Presenter::<Steps>::new(wake).unwrap();
+        let presenter = Presenter::<Steps>::new(wake, PRESENT_STACK).unwrap();
         assert!(!in_flight::<Steps>(None));
         assert!(!in_flight(Some(&presenter)));
         let (release, hold) = std::sync::mpsc::channel::<()>();
@@ -1809,30 +1627,9 @@ mod tests {
         unsafe { CloseHandle(event) };
     }
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn IsGUIThread(convert: i32) -> i32;
-    }
-
-    // Verifies GuiThreadInfo size matches user32 expectations so in_move_size_loop() won't silently fail.
-    #[test]
-    fn the_move_size_query_is_answered_outside_the_loop() {
-        assert_ne!(unsafe { IsGUIThread(1) }, 0);
-        let mut info = GuiThreadInfo {
-            size: std::mem::size_of::<GuiThreadInfo>() as u32,
-            flags: 0,
-            windows: [0; 6],
-            caret: [0; 4],
-        };
-        assert_ne!(unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) }, 0);
-        assert_eq!(info.flags & GUI_INMOVESIZE, 0);
-        assert!(!in_move_size_loop());
-    }
-
     #[test]
     fn a_collected_pass_draws_what_was_submitted() {
-        // SAFETY: an ID is three integers, for which zero is a value.
-        let id: render::Id = unsafe { std::mem::zeroed() };
+        let id = render::Id::from_parts(0, 0, 0);
         let rect = render::Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 };
         let glyph = Glyph { atlas: id, src: Pixels { x: 0, y: 0, w: 2, h: 2 }, dst: rect, kind: render::GlyphKind::Coverage };
         let glyphs = [glyph, Glyph { dst: render::Rect { x: 5.0, ..rect }, ..glyph }];
