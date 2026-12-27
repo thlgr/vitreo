@@ -75,6 +75,15 @@ fn room_in(pages: &mut [GlyphPage], width: u32, height: u32) -> Option<(usize, u
     None
 }
 
+/// One byte for a mask pixel: the mean of its subpixels, or its alpha where they are all the same.
+fn coverage(pixel: u32) -> u8 {
+    let [b, g, r, a] = pixel.to_le_bytes();
+    if r == g && g == b {
+        return a;
+    }
+    ((u32::from(r) + u32::from(g) + u32::from(b) + 1) / 3) as u8
+}
+
 const GLYPH_PAGE: u32 = 256;
 
 impl Recorder {
@@ -126,8 +135,9 @@ impl Recorder {
             });
         }
         let color = render_color(color, 1.0);
-        let lcd = self.formats.glyph == Format::LcdRgb8;
-        let kind = if lcd && self.lcd.level > 0.0 {
+        // Gray coverage reads its gamma and contrast from the LCD parameters too.
+        let lcd = matches!(self.formats.glyph, Format::LcdRgb8 | Format::Mask8);
+        let kind = if self.formats.glyph == Format::LcdRgb8 && self.lcd.level > 0.0 {
             GlyphKind::Lcd
         } else {
             GlyphKind::Coverage
@@ -270,8 +280,8 @@ impl Recorder {
                 let dst = &mut bytes[((y + 1) * padded_w + 1) * bpp..((y + 1) * padded_w + 1 + mw) * bpp];
                 match format {
                     Format::Mask8 => {
-                        for (out, pixel) in dst.iter_mut().zip(row) {
-                            *out = (pixel >> 24) as u8;
+                        for (out, &pixel) in dst.iter_mut().zip(row) {
+                            *out = coverage(pixel);
                         }
                     }
                     Format::LcdRgb8 => {

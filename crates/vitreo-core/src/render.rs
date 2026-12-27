@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_arch = "wasm32"))]
 pub(crate) mod record;
+#[doc(hidden)]
+pub mod support;
 
 /// Width and height in physical pixels.
 pub type Size = [u32; 2];
@@ -56,6 +58,12 @@ impl Id {
             generation,
             slot,
         }
+    }
+
+    /// An ID for the tests of a backend outside this crate.
+    #[doc(hidden)]
+    pub const fn from_parts(window: u64, generation: u64, slot: u64) -> Self {
+        Self::new(window, generation, slot)
     }
 
     pub const fn window(self) -> u64 {

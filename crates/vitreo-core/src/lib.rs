@@ -6,24 +6,20 @@ macro_rules! desktop_only {
 
 pub(crate) mod clock;
 
-pub mod codec;
 mod geometry;
 pub mod idhash;
 pub mod key;
 pub mod render;
 pub mod signal;
-mod styled;
-pub mod svg;
+// Without a host nothing in the crate counts or reads the counters, only backends do.
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux", target_arch = "wasm32")), allow(dead_code))]
+pub mod stats;
 pub mod text;
-mod vector;
 mod window;
 
 pub use geometry::Rect;
 pub use signal::{local, signal, untracked, Item, Signal};
-pub use styled::{InputBlock, InputRun, InputStyle, RunLook, RunShow};
-pub use svg::{svg, Svg};
 pub use text::Face;
-pub use vector::{VectorCanvas, VectorPath};
 pub use window::{Window, WindowControl};
 
 #[cfg(windows)]
@@ -36,6 +32,7 @@ pub mod dl;
 desktop_only! {
     mod access;
     mod assets;
+    pub mod codec;
     pub(crate) mod damage;
     pub mod dnd;
     pub mod element;
@@ -54,8 +51,10 @@ desktop_only! {
     pub mod rich;
     mod scroll;
     pub mod select;
-    pub mod stats;
     pub mod style;
+    mod styled;
+    pub mod svg;
+    mod vector;
     mod watch;
     mod widget;
     pub mod win;
@@ -83,6 +82,9 @@ desktop_only! {
         own_key, BackgroundAttachment, BorderStyle, ColorStop, EdgeFade, LinearGradient, Property,
         RadialGradient, Shadow, Shadows, Transform,
     };
+    pub use styled::{InputBlock, InputRun, InputStyle, RunLook, RunShow};
+    pub use svg::{svg, Svg};
+    pub use vector::{VectorCanvas, VectorPath};
     pub use watch::{settle, watch, watch_any, Timer, Watch};
     pub use widget::{widget, PixelSurface, Widget, WidgetPlacement};
     pub use win::{color_scheme, ColorScheme, Plugins};

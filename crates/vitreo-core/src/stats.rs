@@ -94,31 +94,33 @@ pub mod work {
     pub const ROWS_REPLAYED: usize = 35;
     /// Pixels scroll steps and slides moved instead of drawing them again.
     pub const SCROLL_COPY_PX: usize = 36;
-    const TIMES: usize = 37;
-    pub const T_WAKE: usize = 37;
-    pub const T_UPDATE: usize = 38;
-    pub const T_COLLECT: usize = 39;
-    pub const T_LAYOUT: usize = 40;
-    pub const T_SETTLE: usize = 41;
-    pub const T_HOVER: usize = 42;
-    pub const T_PAINT: usize = 43;
-    pub const T_SUBMIT: usize = 44;
-    pub const T_PRESENT: usize = 45;
+    /// Render passes a backend began.
+    pub const RENDER_PASSES: usize = 37;
+    const TIMES: usize = 38;
+    pub const T_WAKE: usize = 38;
+    pub const T_UPDATE: usize = 39;
+    pub const T_COLLECT: usize = 40;
+    pub const T_LAYOUT: usize = 41;
+    pub const T_SETTLE: usize = 42;
+    pub const T_HOVER: usize = 43;
+    pub const T_PAINT: usize = 44;
+    pub const T_SUBMIT: usize = 45;
+    pub const T_PRESENT: usize = 46;
     /// Scroll steps taken outside a pass (wheel, glide, scrollbar drag), their painting included.
-    pub const T_SCROLL: usize = 46;
+    pub const T_SCROLL: usize = 47;
     /// Inside a backend, wherever it happens: issuing draw calls (buffer writes, state, draw).
-    pub const T_DRAW: usize = 47;
+    pub const T_DRAW: usize = 48;
     /// Inside a backend: texture copies.
-    pub const T_COPY: usize = 48;
+    pub const T_COPY: usize = 49;
     /// Inside a backend: the swap chain's present call itself.
-    pub const T_FLIP: usize = 49;
+    pub const T_FLIP: usize = 50;
     /// Inside a backend: texture creation and uploads.
-    pub const T_UPLOAD: usize = 50;
+    pub const T_UPLOAD: usize = 51;
     /// Inside an update pass: leaves updating themselves (an input wrapping its text again).
-    pub const T_LEAF_UPDATE: usize = 51;
+    pub const T_LEAF_UPDATE: usize = 52;
     /// Inside an update pass: property bindings running their closures (the app's).
-    pub const T_BINDINGS: usize = 52;
-    const COUNT: usize = 53;
+    pub const T_BINDINGS: usize = 53;
+    const COUNT: usize = 54;
 
     const NAMES: [&str; COUNT] = [
         "frames", "relayouts", "signal_changes", "listeners_told", "nodes_visited", "reactive_runs",
@@ -128,7 +130,7 @@ pub mod work {
         "texts_drawn", "containers_patched", "rects_touched", "draw_calls", "page_switches",
         "scrolls_moved", "scrolls_redrawn", "scroll_px", "slides", "copies", "containers_alone",
         "scroll_plans_made", "scroll_plans_kept", "rows_taped", "rows_replayed",
-        "scroll_copy_px", "wake_us", "update_us", "collect_us", "layout_us", "settle_us", "hover_us", "paint_us",
+        "scroll_copy_px", "render_passes", "wake_us", "update_us", "collect_us", "layout_us", "settle_us", "hover_us", "paint_us",
         "submit_us", "present_us", "scroll_us", "draw_us", "copy_us", "flip_us", "upload_us",
         "leaf_update_us", "binding_us",
     ];
@@ -198,6 +200,7 @@ pub(crate) fn add(index: usize, amount: u64) {
 
 /// Reads counter `index`, or walks the current window's tree for `ELEMENTS`/`BINDINGS`
 /// (UI thread only); 0 for unknown indices.
+#[cfg(any(target_os = "windows", target_os = "linux", target_arch = "wasm32"))]
 pub fn query(index: usize, reset: bool) -> u64 {
     match index {
         ELEMENTS => crate::engine::tree_counts().0,

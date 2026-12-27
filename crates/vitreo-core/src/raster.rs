@@ -1,5 +1,6 @@
 use crate::element::Rect;
 use crate::render::{self, Op};
+pub use crate::render::support::{blur_support, shadow_shape};
 use crate::style::{LinearGradient, RadialGradient};
 use crate::win;
 
@@ -171,12 +172,6 @@ pub fn fill_linear(r: Rect, style: &LinearGradient, alpha: f32, radius: i32) {
     });
 }
 
-/// How far past its shape a shadow or a blur of this size reaches; none at all without one.
-pub fn blur_support(blur: i32) -> i32 {
-    if blur <= 0 { return 0; }
-    ((blur as f32 * 0.56).round() as i32).max(1) * 3
-}
-
 pub(crate) fn subtract_rect(rect: Rect, painted: Rect, out: &mut Vec<Rect>) {
     rect.difference(painted, |piece| out.push(piece));
 }
@@ -220,17 +215,6 @@ pub fn box_shadow(rect: Rect, radius: i32, shadow: crate::style::Shadow) {
             color: render_color(shadow.color, shadow.alpha),
         },
     );
-}
-
-/// The shape a box's shadow is blurred from, and its radius: the box moved and grown by the
-/// spread, or for an inset one the hole left inside, which may be empty.
-pub fn shadow_shape(rect: Rect, radius: i32, offset: [i32; 2], spread: i32, inset: bool) -> (Rect, i32) {
-    let grow = if inset { -spread } else { spread };
-    let shape = Rect { x: rect.x + offset[0], y: rect.y + offset[1], ..rect }.inflate(grow);
-    let shape = Rect { w: shape.w.max(0), h: shape.h.max(0), ..shape };
-    // A square corner stays square however far the shadow spreads.
-    let radius = if radius > 0 { (radius + grow).max(0).min(shape.w / 2).min(shape.h / 2) } else { 0 };
-    (shape, radius)
 }
 
 pub fn fill_wedge(r: Rect, a0: f32, a1: f32, color: u32) {

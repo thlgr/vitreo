@@ -425,7 +425,7 @@ fn idle() {
         let Some(state) = device.as_mut() else { return Ok(false) };
         let Some(backend) = state.device.as_mut() else { return Ok(false) };
         let again = backend.backend.idle();
-        state.idle_armed = again != Ok(false);
+        state.idle_armed = again == Ok(true);
         again
     });
     match again {

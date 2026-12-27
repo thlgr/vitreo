@@ -539,6 +539,56 @@ mod tests {
         stop();
     }
 
+    /// One glyph of four pixels: gray, only alpha, subpixels with the largest as alpha, empty.
+    struct Subpixels;
+
+    const SUBPIXEL_PARAMS: LcdParams = LcdParams { gamma_ratios: [0.5; 4], contrast: 0.5, gray_contrast: 0.75, level: 1.0 };
+
+    impl Engine for Subpixels {
+        fn measure(&mut self, _: &str, _: Style) -> (i32, i32) {
+            (4, 1)
+        }
+
+        fn layout(&mut self, _: &str, _: Style, out: &mut Vec<GlyphOut>) -> std::io::Result<()> {
+            out.push(GlyphOut::Glyph { key: GlyphKey(1), x: 0, y: 0 });
+            Ok(())
+        }
+
+        fn rasterize(&mut self, _: GlyphKey) -> Option<text::Mask> {
+            let pixels = vec![0x8080_8080, 0x5a00_0000, 0xf0f0_7800, 0];
+            Some(text::Mask { left: 0, top: 0, width: 4, height: 1, pixels })
+        }
+
+        fn lcd_params(&self) -> LcdParams {
+            SUBPIXEL_PARAMS
+        }
+    }
+
+    fn gray_text() -> Recorder {
+        let mut r = Recorder::new(1, LIMITS, SIZE, Formats { glyph: Format::Mask8, ..FORMATS }, Box::new(Subpixels));
+        r.text("a", 0, 0, 10, 400, false, false, Face::Ui, 0.0, 0x336699, None).unwrap();
+        r
+    }
+
+    #[test]
+    fn gray_glyphs_carry_the_text_parameters() {
+        let r = gray_text();
+        assert!(r.ops.iter().any(|op| matches!(op, Op::Text { lcd: true, .. })));
+        assert_eq!(r.lcd, SUBPIXEL_PARAMS);
+        assert_eq!(r.glyph_arena.iter().map(|glyph| glyph.kind).collect::<Vec<_>>(), [GlyphKind::Coverage]);
+    }
+
+    #[test]
+    fn a_gray_page_holds_the_mean_of_the_subpixels() {
+        let r = gray_text();
+        let bytes = r.uploads.iter().find_map(|upload| match upload {
+            Upload::Write { data: UploadData::Bytes(bytes), .. } => Some(bytes.clone()),
+            _ => None,
+        });
+        // The glyph lies in a 1px border: its row is the second of three, six pixels wide.
+        assert_eq!(bytes.unwrap()[6..12], [0, 0x80, 0x5a, 120, 0, 0]);
+    }
+
     #[test]
     fn handed_frames_draw_what_lent_frames_draw() {
         let bitmaps = bitmaps();
