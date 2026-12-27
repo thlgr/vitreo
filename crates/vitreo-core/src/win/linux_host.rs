@@ -22,7 +22,8 @@ type Atom = c_ulong;
 type XCursor = c_ulong;
 type KeySym = c_ulong;
 
-/// A client window that stays alive until its drawing backend is dropped.
+/// A client window that stays alive until its drawing backend is dropped. A backend gets it with
+/// a connection the host reads no events from, open for as long.
 #[derive(Clone, Copy)]
 pub struct NativeWindow {
     display: *mut c_void,
@@ -64,6 +65,8 @@ const SELECTION_NOTIFY: c_int = 31;
 const XA_ATOM: Atom = 4;
 const XDND_VERSION: c_long = 5;
 const EXPOSE: c_int = 12;
+const UNMAP_NOTIFY: c_int = 18;
+const MAP_NOTIFY: c_int = 19;
 const CONFIGURE_NOTIFY: c_int = 22;
 const CLIENT_MESSAGE: c_int = 33;
 
@@ -84,6 +87,18 @@ const MOD4_MASK: c_uint = 1 << 6;
 
 const P_MIN_SIZE: c_long = 1 << 4;
 const P_MAX_SIZE: c_long = 1 << 5;
+
+const CW_BIT_GRAVITY: c_ulong = 1 << 4;
+const NORTH_WEST_GRAVITY: c_int = 1;
+
+const BAD_WINDOW: u8 = 3;
+const BAD_MATCH: u8 = 8;
+const BAD_DRAWABLE: u8 = 9;
+const SET_INPUT_FOCUS: u8 = 42;
+
+const DEFAULT_HZ: i16 = 60;
+// The backend wakes the loop when its frame can go on; this only bounds the wait for it.
+const RETRY_WAIT: Duration = Duration::from_millis(250);
 
 #[repr(C)]
 struct PollFd {
@@ -286,6 +301,38 @@ struct XSizeHints {
 }
 
 #[repr(C)]
+struct XSetWindowAttributes {
+    background_pixmap: c_ulong,
+    background_pixel: c_ulong,
+    border_pixmap: c_ulong,
+    border_pixel: c_ulong,
+    bit_gravity: c_int,
+    win_gravity: c_int,
+    backing_store: c_int,
+    backing_planes: c_ulong,
+    backing_pixel: c_ulong,
+    save_under: c_int,
+    event_mask: c_long,
+    do_not_propagate_mask: c_long,
+    override_redirect: c_int,
+    colormap: c_ulong,
+    cursor: XCursor,
+}
+
+#[repr(C)]
+struct XErrorEvent {
+    kind: c_int,
+    display: *mut Display,
+    resource: c_ulong,
+    serial: c_ulong,
+    error_code: u8,
+    request_code: u8,
+    minor_code: u8,
+}
+
+type ErrorHandler = unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int;
+
+#[repr(C)]
 struct MotifWmHints {
     flags: c_ulong,
     functions: c_ulong,
@@ -336,6 +383,9 @@ struct X11 {
         c_ulong,
         c_ulong,
     ) -> XWindow,
+    change_window_attributes:
+        unsafe extern "C" fn(*mut Display, XWindow, c_ulong, *mut XSetWindowAttributes) -> c_int,
+    set_window_background: unsafe extern "C" fn(*mut Display, XWindow, c_ulong) -> c_int,
     destroy_window: unsafe extern "C" fn(*mut Display, XWindow) -> c_int,
     select_input: unsafe extern "C" fn(*mut Display, XWindow, c_long) -> c_int,
     map_window: unsafe extern "C" fn(*mut Display, XWindow) -> c_int,
@@ -356,6 +406,7 @@ struct X11 {
         c_int,
     ) -> c_int,
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
+    sync: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
     pending: unsafe extern "C" fn(*mut Display) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut XEvent) -> c_int,
     connection_number: unsafe extern "C" fn(*mut Display) -> c_int,
@@ -403,6 +454,19 @@ unsafe impl Send for X11 {}
 unsafe impl Sync for X11 {}
 
 static X11_LIB: OnceLock<Result<X11, String>> = OnceLock::new();
+static OTHER_ERRORS: OnceLock<Option<ErrorHandler>> = OnceLock::new();
+
+/// Xlib's own handler ends the process, also when a window went away before a request for it
+/// arrived, or was hidden before it could take the focus.
+unsafe extern "C" fn x_error(display: *mut Display, event: *mut XErrorEvent) -> c_int {
+    match ((*event).error_code, (*event).request_code) {
+        (BAD_WINDOW | BAD_DRAWABLE, _) | (BAD_MATCH, SET_INPUT_FOCUS) => 0,
+        _ => match OTHER_ERRORS.get() {
+            Some(Some(handler)) => handler(display, event),
+            _ => 0,
+        },
+    }
+}
 
 fn x11() -> io::Result<&'static X11> {
     X11_LIB
@@ -410,12 +474,20 @@ fn x11() -> io::Result<&'static X11> {
             let handle = crate::dl::open("libX11.so.6", crate::dl::RTLD_LAZY)
                 .ok_or_else(|| "could not load libX11.so.6".to_string())?;
             macro_rules! sym { ($n:literal) => { crate::dl::sym(handle, $n)? }; }
+            // Before any other call: a backend draws from a thread of its own.
+            let init_threads: unsafe extern "C" fn() -> c_int = sym!("XInitThreads");
+            init_threads();
+            let set_error_handler: unsafe extern "C" fn(ErrorHandler) -> Option<ErrorHandler> =
+                sym!("XSetErrorHandler");
+            let _ = OTHER_ERRORS.set(set_error_handler(x_error));
             Ok(X11 {
                 open_display: sym!("XOpenDisplay"),
                 close_display: sym!("XCloseDisplay"),
                 default_screen: sym!("XDefaultScreen"),
                 root_window: sym!("XRootWindow"),
                 create_simple_window: sym!("XCreateSimpleWindow"),
+                change_window_attributes: sym!("XChangeWindowAttributes"),
+                set_window_background: sym!("XSetWindowBackground"),
                 destroy_window: sym!("XDestroyWindow"),
                 select_input: sym!("XSelectInput"),
                 map_window: sym!("XMapWindow"),
@@ -427,6 +499,7 @@ fn x11() -> io::Result<&'static X11> {
                 free: sym!("XFree"),
                 change_property: sym!("XChangeProperty"),
                 flush: sym!("XFlush"),
+                sync: sym!("XSync"),
                 pending: sym!("XPending"),
                 next_event: sym!("XNextEvent"),
                 connection_number: sym!("XConnectionNumber"),
@@ -446,6 +519,44 @@ fn x11() -> io::Result<&'static X11> {
         .map_err(|e| io::Error::other(e.clone()))
 }
 
+struct Randr {
+    screen_info: unsafe extern "C" fn(*mut Display, XWindow) -> *mut c_void,
+    current_rate: unsafe extern "C" fn(*mut c_void) -> i16,
+    free_info: unsafe extern "C" fn(*mut c_void),
+}
+
+fn randr() -> Option<&'static Randr> {
+    static LIB: OnceLock<Option<Randr>> = OnceLock::new();
+    LIB.get_or_init(|| unsafe {
+        let handle = crate::dl::open("libXrandr.so.2", crate::dl::RTLD_LAZY)?;
+        Some(Randr {
+            screen_info: crate::dl::sym(handle, "XRRGetScreenInfo").ok()?,
+            current_rate: crate::dl::sym(handle, "XRRConfigCurrentRate").ok()?,
+            free_info: crate::dl::sym(handle, "XRRFreeScreenConfigInfo").ok()?,
+        })
+    })
+    .as_ref()
+}
+
+fn step_of(hz: i16) -> Duration {
+    Duration::from_secs_f64(1.0 / f64::from(hz))
+}
+
+/// The time between two frames of the window's screen. The question may make the X server look
+/// at its monitors again, which is slow: once per window.
+fn refresh_step(display: *mut Display, xwin: XWindow) -> Duration {
+    let hz = randr().and_then(|lib| unsafe {
+        let info = (lib.screen_info)(display, xwin);
+        if info.is_null() {
+            return None;
+        }
+        let hz = (lib.current_rate)(info);
+        (lib.free_info)(info);
+        (20..=1000).contains(&hz).then_some(hz)
+    });
+    step_of(hz.unwrap_or(DEFAULT_HZ))
+}
+
 struct TimerEntry {
     due: Instant,
     run: Box<dyn FnOnce()>,
@@ -460,6 +571,7 @@ struct RepeaterEntry {
 struct Win {
     debug_title: String,
     native: NativeWindow,
+    step: Duration,
     w: i32,
     h: i32,
     cursor: XCursor,
@@ -472,11 +584,13 @@ struct Win {
 pub(crate) struct WindowState {
     pub(super) common: super::HostCommon,
     win: RefCell<Option<Win>>,
+    hidden: Cell<bool>,
     timers: RefCell<crate::idhash::IdMap<usize, TimerEntry>>,
     repeaters: RefCell<crate::idhash::IdMap<usize, RepeaterEntry>>,
 }
 
 const WIN: Scoped<RefCell<Option<Win>>> = Scoped::new(|window| &window.host.win);
+const HIDDEN: Scoped<Cell<bool>> = Scoped::new(|window| &window.host.hidden);
 const TIMERS: Scoped<RefCell<crate::idhash::IdMap<usize, TimerEntry>>> = Scoped::new(|window| &window.host.timers);
 const REPEATERS: Scoped<RefCell<crate::idhash::IdMap<usize, RepeaterEntry>>> = Scoped::new(|window| &window.host.repeaters);
 
@@ -515,7 +629,7 @@ pub(super) fn wake_window(_window: NativeWindow) {
 }
 
 pub(super) fn frame_clock(_window: NativeWindow) -> (Instant, Duration) {
-    let step = Duration::from_nanos(16_666_667);
+    let step = WIN.with(|slot| slot.borrow().as_ref().map(|win| win.step)).unwrap_or_else(|| step_of(DEFAULT_HZ));
     (Instant::now() + step, step)
 }
 
@@ -532,8 +646,7 @@ pub(crate) fn close() {
 }
 
 struct Live {
-    xwin: XWindow,
-    display: *mut Display,
+    native: NativeWindow,
     state: Rc<State>,
     retrying: bool,
     next: Option<(Instant, Duration)>,
@@ -598,10 +711,9 @@ impl Live {
             if woke {
                 crate::engine::woke();
             }
-            if crate::engine::animating() {
-                let (deadline, step) = self
-                    .next
-                    .get_or_insert_with(|| frame_clock(NativeWindow { display: self.display, window: self.xwin, screen: 0 }));
+            let hidden = HIDDEN.get();
+            if !hidden && crate::engine::animating() {
+                let (deadline, step) = self.next.get_or_insert_with(|| frame_clock(self.native));
                 let now = Instant::now();
                 if !self.retrying && now + step.mul_f64(0.9) >= *deadline {
                     crate::engine::animate((*deadline).max(now), *step);
@@ -610,8 +722,17 @@ impl Live {
             } else {
                 self.next = None;
             }
+            if hidden {
+                crate::engine::update_frame();
+                self.retrying = false;
+                LOOP_BUSY.set(false);
+                return Ok(true);
+            }
             if let Some((w, h)) = PENDING_SIZE.take().filter(|&dims| dims != size()) {
-                external::resize(w, h, crate::engine::host_root_bg(), false)?;
+                let bg = crate::engine::host_root_bg();
+                set_background(x11()?, self.native, bg);
+                // X11 tells no end of a drag, so no resize is a live one, whose spare room would stay.
+                external::resize(w, h, bg, false)?;
                 WIN.with(|slot| {
                     if let Some(win) = slot.borrow_mut().as_mut() {
                         win.w = w;
@@ -621,10 +742,14 @@ impl Live {
                 crate::engine::resize_surface();
             }
             crate::engine::update_frame();
-            crate::widget::sync(self.xwin as isize);
+            crate::widget::sync(self.native.window as isize);
             let result = external::finish();
             LOOP_BUSY.set(false);
             self.retrying = result?;
+            // An animation this very frame began asked for the next one while the loop was busy.
+            if self.next.is_none() && crate::engine::animating() {
+                self.next = Some(frame_clock(self.native));
+            }
             Ok(true)
         })
     }
@@ -641,20 +766,26 @@ impl Drop for Live {
                 unsafe {
                     if let Some(win) = old {
                         for (_, cur) in win.cursors {
-                            (lib.free_cursor)(self.display, cur);
+                            (lib.free_cursor)(self.native.display, cur);
                         }
                     }
-                    (lib.destroy_window)(self.display, self.xwin);
-                    (lib.flush)(self.display);
+                    (lib.destroy_window)(self.native.display, self.native.window);
+                    (lib.flush)(self.native.display);
                 }
             }
         });
     }
 }
 
+/// What the server fills new parts of the window with until a frame covers them.
+fn set_background(lib: &X11, native: NativeWindow, color: u32) {
+    unsafe { (lib.set_window_background)(native.display, native.window, (color & 0xFF_FFFF) as c_ulong) };
+}
+
 fn create_window(
     lib: &X11,
     display: *mut Display,
+    drawing: *mut Display,
     screen: c_int,
     wm_delete: Atom,
     window: Window,
@@ -672,7 +803,15 @@ fn create_window(
         if xwin == 0 {
             return Err(io::Error::other("XCreateSimpleWindow failed"));
         }
+        let native = NativeWindow { display, window: xwin, screen };
+        // From here on an error drops this, which takes the window down after its backend.
+        let live = Live { native, state: state.clone(), retrying: false, next: None };
+        HIDDEN.set(true);
         unsafe {
+            // A resize keeps the pixels there are, and only what is new gets the background.
+            let mut attributes: XSetWindowAttributes = zeroed();
+            attributes.bit_gravity = NORTH_WEST_GRAVITY;
+            (lib.change_window_attributes)(display, xwin, CW_BIT_GRAVITY, &mut attributes);
             (lib.select_input)(display, xwin, EVENT_MASK);
             let title = CString::new(window.title.as_str()).unwrap_or_else(|_| CString::new("").unwrap());
             (lib.store_name)(display, xwin, title.as_ptr());
@@ -734,18 +873,17 @@ fn create_window(
                 }
             }
         }
-        let native = NativeWindow {
-            display,
-            window: xwin,
-            screen,
-        };
         let factory = plugins.renderer.ok_or_else(|| {
             io::Error::other("no renderer: pass Plugins::renderer")
         })?;
-        external::start(native, w, h, factory, plugins.text, crate::engine::host_root_bg())?;
+        // The other connection may name the window only once the server has made it.
+        unsafe { (lib.sync)(display, 0) };
+        let surface = NativeWindow { display: drawing, ..native };
+        external::start(surface, w, h, factory, plugins.text, crate::engine::host_root_bg())?;
         WIN.set(Some(Win {
             debug_title: String::new(),
             native,
+            step: refresh_step(display, xwin),
             w,
             h,
             cursor: 0,
@@ -757,17 +895,12 @@ fn create_window(
         let root_el = crate::popup::wrap_root(build());
         TREE.set(Some(root_el));
         crate::engine::mount();
+        set_background(lib, native, crate::engine::host_root_bg());
         unsafe {
             (lib.map_window)(display, xwin);
             (lib.flush)(display);
         }
-        Ok(Live {
-            xwin,
-            display,
-            state: state.clone(),
-            retrying: false,
-            next: None,
-        })
+        Ok(live)
     })
 }
 
@@ -788,6 +921,12 @@ fn keysym_to_vk(sym: KeySym) -> Option<u32> {
         0xFF54 => Some(0x28),                  // Down
         0xFFFF => Some(0x2E),                  // Delete
         0x30..=0x39 => Some(sym as u32),       // 0..9
+        // The marks over the digits of a US keyboard.
+        0x21 | 0x23..=0x26 | 0x28..=0x2A | 0x40 | 0x5E => {
+            b")!@#$%^&*(".iter().position(|&mark| KeySym::from(mark) == sym).map(|digit| 0x30 + digit as u32)
+        }
+        0xFFB0..=0xFFB9 => Some(0x60 + (sym as u32 - 0xFFB0)), // KP_0..KP_9
+        0xFFAA..=0xFFAF => Some(0x6A + (sym as u32 - 0xFFAA)), // KP_Multiply..KP_Divide
         0x41..=0x5A => Some(sym as u32),       // A..Z
         0x61..=0x7A => Some((sym as u32) - 0x20), // a..z -> A..Z
         0xFFBE..=0xFFC9 => Some(0x70 + (sym as u32 - 0xFFBE)), // F1..F12
@@ -821,9 +960,10 @@ fn sync_modifiers(state: c_uint) {
 fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
     let _busy = crate::stats::busy();
     let target = unsafe { ev.any.window };
-    let Some(win_entry) = live.iter().find(|l| l.xwin == target) else {
+    let Some(win_entry) = live.iter().find(|l| l.native.window == target) else {
         return;
     };
+    let NativeWindow { display, window: xwin, .. } = win_entry.native;
     enter(&win_entry.state, || unsafe {
         match ev.kind {
             CLIENT_MESSAGE => {
@@ -832,13 +972,13 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
                 if kind == atoms.wm_protocols && ev.client.data[0] as Atom == wm_delete {
                     CLOSING.set(true);
                 } else if kind != 0 {
-                    xdnd_message(lib, win_entry.display, win_entry.xwin, &atoms, kind, ev.client.data);
+                    xdnd_message(lib, display, xwin, &atoms, kind, ev.client.data);
                 }
             }
             SELECTION_NOTIFY => {
                 let atoms = ATOMS.get();
                 if ev.selection.selection == atoms.selection {
-                    xdnd_receive(lib, win_entry.display, win_entry.xwin, &atoms, ev.selection.property);
+                    xdnd_receive(lib, display, xwin, &atoms, ev.selection.property);
                 }
             }
             FOCUS_IN => {
@@ -853,6 +993,17 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
                 let (w, h) = (ev.configure.width, ev.configure.height);
                 if w > 0 && h > 0 {
                     PENDING_SIZE.set(Some((w, h)));
+                }
+            }
+            UNMAP_NOTIFY => {
+                HIDDEN.set(true);
+                let (w, h) = size();
+                crate::engine::defer_damage(Rect { x: 0, y: 0, w, h });
+            }
+            MAP_NOTIFY => {
+                if HIDDEN.replace(false) {
+                    let (w, h) = size();
+                    external::expose(Rect { x: 0, y: 0, w, h });
                 }
             }
             EXPOSE => {
@@ -871,7 +1022,7 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
                 crate::engine::hover_left();
             }
             BUTTON_PRESS => {
-                reclaim_focus(lib, win_entry.display, win_entry.xwin);
+                reclaim_focus(lib, display, xwin);
                 sync_modifiers(ev.button.state);
                 match ev.button.button {
                     1 => {
@@ -1118,10 +1269,21 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
     if display.is_null() {
         return Err(io::Error::other("could not open X11 display (DISPLAY not set or X server unavailable)"));
     }
+    // The backends' own connection: one that waits for a reply or a present on its thread takes
+    // every event off the socket, and the loop, asleep in `poll`, would not hear of them.
+    let drawing = unsafe { (lib.open_display)(std::ptr::null()) };
+    if drawing.is_null() {
+        unsafe { (lib.close_display)(display) };
+        return Err(io::Error::other("could not open a second X11 connection to draw with"));
+    }
     let mut fds = [-1i32; 2];
     if unsafe { pipe(fds.as_mut_ptr()) } != 0 {
-        unsafe { (lib.close_display)(display) };
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        unsafe {
+            (lib.close_display)(drawing);
+            (lib.close_display)(display);
+        }
+        return Err(error);
     }
     unsafe {
         for fd in fds {
@@ -1132,7 +1294,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
     WAKE_WRITE_FD.store(fds[1], Ordering::Release);
 
     struct Guard {
-        display: *mut Display,
+        displays: [*mut Display; 2],
         fds: [c_int; 2],
     }
     impl Drop for Guard {
@@ -1146,14 +1308,16 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
                 close_fd(self.fds[0]);
                 close_fd(self.fds[1]);
                 if let Ok(lib) = x11() {
-                    (lib.close_display)(self.display);
+                    for display in self.displays {
+                        (lib.close_display)(display);
+                    }
                 }
             }
         }
     }
     RUNNING.set(true);
     QUIT_REQUESTED.set(false);
-    let _guard = Guard { display, fds };
+    let _guard = Guard { displays: [drawing, display], fds };
     let _scheme = SchemeWatch::start();
 
     let screen = unsafe { (lib.default_screen)(display) };
@@ -1162,7 +1326,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
     ATOMS.set(intern_atoms(lib, display));
     let xfd = unsafe { (lib.connection_number)(display) };
 
-    let mut live = vec![create_window(lib, display, screen, wm_delete, window, build, plugins)?];
+    let mut live = vec![create_window(lib, display, drawing, screen, wm_delete, window, build, plugins)?];
 
     loop {
         if QUIT_REQUESTED.get() {
@@ -1170,7 +1334,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
         }
         let pending = QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()));
         for (w, b) in pending {
-            live.push(create_window(lib, display, screen, wm_delete, w, b, plugins)?);
+            live.push(create_window(lib, display, drawing, screen, wm_delete, w, b, plugins)?);
         }
 
         let now = Instant::now();
@@ -1191,7 +1355,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
         let mut i = 0;
         while i < live.len() {
             if live[i].frame(woke)? {
-                if let Some((deadline, step)) = live[i].next {
+                if let Some((deadline, step)) = live[i].next.filter(|_| !live[i].retrying) {
                     let due = deadline - step.mul_f64(0.9);
                     next_deadline = Some(next_deadline.map_or(due, |cur| cur.min(due)));
                 }
@@ -1219,13 +1383,14 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
             continue;
         }
 
-        let timeout_ms: c_int = if live.iter().any(|l| l.retrying) {
-            1
-        } else if let Some(due) = next_deadline {
-            let rem = due.saturating_duration_since(Instant::now());
-            (rem.as_millis().min(i32::MAX as u128 - 1) as c_int).max(1)
-        } else {
-            -1
+        let now = Instant::now();
+        let retry = live.iter().any(|l| l.retrying).then(|| now + RETRY_WAIT);
+        let timeout_ms: c_int = match next_deadline.into_iter().chain(retry).min() {
+            Some(due) => {
+                let left = due.saturating_duration_since(now).as_nanos().div_ceil(1_000_000);
+                left.min(c_int::MAX as u128) as c_int
+            }
+            None => -1,
         };
 
         let mut pfds = [
@@ -1373,6 +1538,10 @@ pub fn key_char(vk: u32, shift: bool) -> Option<char> {
         0x20 => (' ', ' '),
         0x30..=0x39 => (vk as u8 as char, b")!@#$%^&*("[vk as usize - 0x30] as char),
         0x41..=0x5A => ((vk as u8).to_ascii_lowercase() as char, vk as u8 as char),
+        0x60..=0x6F => {
+            let c = b"0123456789*+,-./"[vk as usize - 0x60] as char;
+            (c, c)
+        }
         _ => MARKS.iter().find(|mark| mark.0 == vk).map(|mark| (mark.1, mark.2))?,
     };
     Some(if shift { shifted } else { plain })
@@ -1724,7 +1893,7 @@ pub(crate) fn follow_titlebar() {}
 
 #[cfg(test)]
 mod tests {
-    use super::keysym_to_vk;
+    use super::{key_char, keysym_to_vk, KeySym};
 
     #[test]
     fn keysym_mapping_covers_punctuation_navigation_and_function_keys() {
@@ -1755,6 +1924,13 @@ mod tests {
         assert_eq!(keysym_to_vk(b'-' as _), Some(0xBD));
         assert_eq!(keysym_to_vk(b'=' as _), Some(0xBB));
         assert_eq!(keysym_to_vk(b'`' as _), Some(0xC0));
+        for (digit, mark) in b")!@#$%^&*(".iter().enumerate() {
+            let vk = keysym_to_vk(KeySym::from(*mark));
+            assert_eq!(vk.and_then(|vk| key_char(vk, true)), Some(*mark as char), "over {digit}");
+        }
+        for (sym, c) in (0xFFAA..=0xFFAF).zip("*+,-./".chars()).chain((0xFFB0..=0xFFB9).zip('0'..='9')) {
+            assert_eq!(keysym_to_vk(sym).and_then(|vk| key_char(vk, false)), Some(c));
+        }
         assert_eq!(keysym_to_vk(b'\\' as _), Some(0xDC));
     }
 }
