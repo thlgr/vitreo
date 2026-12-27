@@ -20,6 +20,10 @@ mod defaults {
         {
             plugins = plugins.renderer(vitreo_d3d11::backend);
         }
+        #[cfg(all(target_os = "linux", feature = "wgpu"))]
+        {
+            plugins = plugins.renderer(vitreo_wgpu::backend);
+        }
         #[cfg(all(target_os = "windows", feature = "directwrite"))]
         {
             plugins = plugins.text(vitreo_directwrite::engine);
@@ -32,7 +36,7 @@ mod defaults {
     }
 
     /// Runs the UI event loop using default platform plugins
-    /// (Windows: DX11, DirectWrite, WIC; Linux: FreeType and `image`, with no renderer yet).
+    /// (Windows: DX11, DirectWrite, WIC; Linux: wgpu, FreeType, and `image`).
     pub fn run(window: Window, build: impl FnOnce() -> Element + 'static) -> std::io::Result<()> {
         #[cfg(any(
             all(target_os = "windows", feature = "images", feature = "wic"),
