@@ -195,6 +195,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vitreo-conformance"
+version = "0.1.0"
+dependencies = [
+ "vitreo-core",
+]
+
+[[package]]
 name = "vitreo-core"
 version = "0.1.0"
 
@@ -202,6 +209,7 @@ version = "0.1.0"
 name = "vitreo-d3d11"
 version = "0.1.0"
 dependencies = [
+ "vitreo-conformance",
  "vitreo-core",
 ]
 
