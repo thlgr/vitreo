@@ -2,7 +2,7 @@
 
 vitreo is a desktop UI library for Rust. You describe the interface using plain functions and signals, and the tree is built once at startup. When a signal changes, vitreo re-runs the closures that read it and repaints the parts of the window that were affected.
 
-The library is still in beta (0.1), so parts of the API may change. Right now it works on Windows. Linux already has windowing, text, and image decoding, though it does not have a built-in renderer yet.
+The library is still in beta (0.1), so parts of the API may change. Right now it works on Windows and Linux, though some system integrations, such as screen readers and custom title bars, are not available on Linux yet.
 
 ```rust
 use vitreo::{button, column, label, signal, text, Element, Window};
@@ -36,7 +36,7 @@ Built-in controls (`button`, `input`, `slider`, `checkbox`, `switch`, `tabs`, `m
 The core crate (`vitreo-core`) depends only on `std` and contains the element tree, signals, layout, and event loop. Platform backends live in separate plugin crates behind Cargo features (`gpu`, `text`, and `images` are enabled by default):
 
 - On Windows, `vitreo::run` uses Direct3D 11 (`vitreo-d3d11`), DirectWrite (`vitreo-directwrite`), and WIC/Direct2D (`vitreo-wic` with `vitreo-image`).
-- On Linux, FreeType with Fontconfig (`vitreo-freetype`) and raster image decoding (`vitreo-image-rs` with `vitreo-image`) are included. Because there is no default renderer yet, `vitreo::run` returns an error unless you provide one through `vitreo::run_with` and `Plugins`.
+- On Linux, it uses wgpu with Vulkan or OpenGL (`vitreo-wgpu`), FreeType with Fontconfig (`vitreo-freetype`), and raster image decoding (`vitreo-image-rs` with `vitreo-image`).
 
 If you want a smaller binary or different backends, you can disable default features or swap individual providers on `vitreo::default_plugins()`. To implement a custom renderer, see [examples/backend_contract.rs](examples/backend_contract.rs).
 

@@ -121,11 +121,12 @@ Common `vitreo::run` startup errors:
 
 | Error message | Cause |
 | --- | --- |
-| `no renderer` | Running on Linux without a custom renderer, or the `gpu` [feature](../crates/) is disabled. |
+| `no renderer` | The `gpu` [feature](../crates/) is disabled. |
 | `no text engine` | The `text` feature is disabled. |
 | `invalid window dimensions or resize limits` | A dimension is `0`, or minimum dimensions exceed maximum dimensions. |
 | `the vitreo event loop is already running` | `vitreo::run` was called inside a running app. Use `vitreo::open` instead. |
 | Direct3D initialization error | No compatible Direct3D 11 graphics driver is available. |
+| `driver error during wgpu adapter` | No compatible Vulkan or OpenGL driver is available on Linux. |
 
 ## Runtime assertion panics
 

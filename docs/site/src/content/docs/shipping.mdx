@@ -113,4 +113,4 @@ $env:RUSTFLAGS = "-C target-feature=+crt-static"; cargo build --release
 
 ## Linux status
 
-Linux distribution is not yet supported because vitreo does not ship a built-in Linux rendering backend, causing `vitreo::run` to return an error. To implement a custom Linux renderer, see [Custom plugins](../own-plugins/).
+On Linux, `cargo build --release` outputs a single executable in `target/release` as well. End users need X11, FreeType, Fontconfig, and a Vulkan or OpenGL driver, which vitreo loads from the system at startup. Console window and CRT settings apply only to Windows builds.
