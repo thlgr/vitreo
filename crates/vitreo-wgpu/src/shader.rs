@@ -1,4 +1,4 @@
-use vitreo_core::render::support::rgba;
+use vitreo_core::render::support::{render_color, rgba};
 use vitreo_core::render::{Color, LcdParams, Pixels};
 use vitreo_core::Rect;
 
@@ -35,6 +35,28 @@ pub(crate) const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_
     5 => Uint16x4, 6 => Uint16x2, 7 => Float32x2,
 ];
 
+// What each kind keeps in `p0`, `p1` and `p2`, where `-` is unused. `color` is the color unless noted.
+//
+// | kind            | p0                                      | p1                         | p2                       |
+// | --------------- | --------------------------------------- | -------------------------- | ------------------------ |
+// | SOLID           | -, -, alpha, -                          | -                          | -                        |
+// | FILL            | radius, -, alpha, -                     | -                          | -                        |
+// | STROKE          | radius, width, alpha, -                 | -                          | -                        |
+// | WEDGE           | -, -, alpha, -                          | sin, cos of start, of end  | -                        |
+// | RADIAL_TWO_STOP | radius, -, 1, start stop                | gradient area              | end r, g, b, end stop    |
+// | RADIAL_SEGMENT  | radius, `RadialSide`, end a, start stop | gradient area              | end r, g, b, end stop    |
+// | PICTURE         | -, -, opacity, invert                   | -, -, is mask, is tinted   | UV rect, all 0 for whole |
+// | GLYPH           | -, -, gray contrast, -                  | atlas x, y, is mask, -     | gamma ratios             |
+// | SHADOW          | box radius, inset, alpha, (1)           | `rect` in shadow, its size | (2), box in shadow       |
+// | COMPOSITE       | keeps alpha, radius, 1, `COMPOSITE_*`   | area the source covers     | (3)                      |
+// | BOX_BLUR        | axis x, y, radius, -                    | -                          | -                        |
+// | KERNEL_BLUR (4) | step x, y, center weight, -             | pairs 1 and 2              | pairs 3 and 4            |
+// | DOWNSAMPLE      | -                                       | grid start x, y, -, -      | source area              |
+//
+// 1. Box width minus shadow width, which is the same for the height.
+// 2. The size of the blurred mask, or 0 and the corner radius of a shadow drawn without one.
+// 3. Grid x, y, -, 1 for a source a quarter the size; the rounded box for `COMPOSITE_RESTORE_CORNERS`.
+// 4. A pair is an offset and its weight. `color` holds pairs 5 and 6.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Instance {
@@ -129,18 +151,18 @@ impl Instance {
 
     pub fn picture(
         rect: Rect,
-        rgb: u32,
-        opacity: f32,
-        invert: f32,
         src: Pixels,
         tex_size: (u32, u32),
         is_mask: bool,
-        tinted: bool,
+        opacity: f32,
+        tint: Option<Color>,
+        invert: f32,
     ) -> Self {
         let (w, h) = (tex_size.0 as f32, tex_size.1 as f32);
+        let (rgb, tint_alpha) = tint.map_or((0xffffff, 1.0), render_color);
         let mut item = Self::from_rect(rect, rgb, kind::PICTURE);
-        item.p0 = [0.0, 0.0, opacity.clamp(0.0, 1.0), invert.clamp(0.0, 1.0)];
-        item.p1 = [0.0, 0.0, flag(is_mask), flag(tinted)];
+        item.p0 = [0.0, 0.0, (opacity * tint_alpha).clamp(0.0, 1.0), invert.clamp(0.0, 1.0)];
+        item.p1 = [0.0, 0.0, flag(is_mask), flag(tint.is_some())];
         item.p2 = [src.x as f32 / w, src.y as f32 / h, src.w as f32 / w, src.h as f32 / h];
         item
     }
@@ -157,7 +179,7 @@ impl Instance {
     pub fn glyph(visible: Rect, rgb: u32, page: u16, src_origin: [i32; 2], is_mask: bool, params: LcdParams) -> Self {
         let mut item = Self::from_rect(visible, rgb, kind::GLYPH);
         item.page = page;
-        item.p0 = [0.0, params.contrast, params.gray_contrast, 0.0];
+        item.p0[2] = params.gray_contrast;
         item.p1 = [src_origin[0] as f32, src_origin[1] as f32, flag(is_mask), 0.0];
         item.p2 = params.gamma_ratios;
         item

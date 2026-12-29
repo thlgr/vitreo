@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 
 use vitreo_core::render::support::{
-    blur_support, halved_blur_boxes, halved_roi, joined_boxes, scaled_blur_radii, shadow_shape, target_local,
+    blur_support, choose_blur, joined_boxes, shadow_shape, target_local, BlurPath,
 };
 use vitreo_core::Rect;
 
@@ -25,32 +25,15 @@ impl Draw {
         if visible.w <= 0 || visible.h <= 0 {
             return Ok(());
         }
-        if blur >= 12 && bounds.w >= 8 && bounds.h >= 8 {
-            let radii = scaled_blur_radii(blur);
-            let support = (radii.iter().sum::<i32>() + 1) * 4 + 4;
-            let roi = bounds.intersect(visible.inflate(support));
-            if roi.w >= 8 && roi.h >= 8 {
-                if (roi.w as i64).saturating_mul(roi.h as i64) > MAX_EFFECT_PIXELS {
-                    return Err("backdrop region exceeds the GPU effect surface limit".into());
-                }
-                return self.backdrop_scaled(device, rect, roi, radii, radius);
-            }
-        }
-        let radius_px = (blur as f32 * 0.56).round().max(1.0) as i32;
-        if let Some(boxes) = halved_blur_boxes(radius_px) {
-            let roi = halved_roi(bounds, visible, 2 * boxes.iter().sum::<i32>() + 2);
-            if (roi.w as i64).saturating_mul(roi.h as i64) > MAX_EFFECT_PIXELS {
-                return Err("backdrop region exceeds the GPU effect surface limit".into());
-            }
-            return self.backdrop_halved(device, rect, roi, radius, boxes);
-        }
-        let roi = bounds.intersect(visible.inflate(radius_px * 3));
-        if roi.w <= 0 || roi.h <= 0 {
-            return Ok(());
-        }
+        let (path, roi) = choose_blur(bounds, visible, blur);
         if (roi.w as i64).saturating_mul(roi.h as i64) > MAX_EFFECT_PIXELS {
             return Err("backdrop region exceeds the GPU effect surface limit".into());
         }
+        let radius_px = match path {
+            BlurPath::Quarter(radii) => return self.backdrop_scaled(device, rect, roi, radii, radius),
+            BlurPath::Half(boxes) => return self.backdrop_halved(device, rect, roi, radius, boxes),
+            BlurPath::Full(radius_px) => radius_px,
+        };
         // Rounded corners on the scene need the unblurred source for the final composite; otherwise reuse it as scratch.
         let keeps_source = radius > 0 && self.layer_bounds().is_none();
         let dim = (roi.w as u32, roi.h as u32);

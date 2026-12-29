@@ -180,6 +180,7 @@ impl Screen {
                 gpu.blit(&mut encoder, scene, &view, self.blit_format);
             }
             gpu.queue.submit([encoder.finish()]);
+            let _timed = gpu.tally.time(Metric::FlipTime);
             gpu.queue.present_with_damage(surface_texture, &self.damage);
         }
         frame.finish_submit(gpu, encoded)?;

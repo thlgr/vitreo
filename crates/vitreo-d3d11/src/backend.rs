@@ -1,8 +1,8 @@
 use super::device::{BindFlags, Device, DeviceOptions, Driver, GpuTexture, Native};
 use super::draw::{Draw as NativeDraw, Group};
 use vitreo_core::render::support::{
-    convert_pixels, in_move_size_loop, native_scalar, reaches_corner, render_color, rounds, scroll_fits, Drawn, Draws,
-    Handed, Presenter, Work,
+    convert_pixels, in_move_size_loop, native_scalar, render_color, scroll_fits, Drawn, Draws, Handed, Painter,
+    PassClips, Presenter, Work,
 };
 use vitreo_core::Rect as NativeRect;
 use vitreo_core::render::{
@@ -252,12 +252,6 @@ pub(crate) struct D3d11Backend {
     trim_due: bool,
 }
 
-struct ClipFrame {
-    prior: NativeRect,
-    inside: bool,
-    group: Option<Group>,
-}
-
 // Latches DXGI frame-latency signals separately from `Gpu` so polls work while a job is in flight.
 struct Gate {
     waitable: isize,
@@ -286,8 +280,7 @@ pub(crate) struct Gpu {
     resources: IdMap<render::Id, GpuTexture>,
     opaque_targets: IdMap<render::Id, ()>,
     spare_targets: Vec<(GpuTexture, Instant)>,
-    regions: Vec<NativeRect>,
-    clips: Vec<ClipFrame>,
+    clips: PassClips<Group>,
     items: Vec<Item>,
     handed: Handed,
     failure: Option<Error>,
@@ -447,8 +440,7 @@ pub(crate) fn create(init: Init<win::NativeWindow>) -> Result<Box<D3d11Backend>,
         resources: IdMap::default(),
         opaque_targets: IdMap::default(),
         spare_targets: Vec::new(),
-        regions: Vec::new(),
-        clips: Vec::new(),
+        clips: PassClips::default(),
         items: Vec::new(),
         handed: Handed::default(),
         failure: None,
@@ -1194,11 +1186,8 @@ impl Gpu {
             device: &self.device,
             resources: &self.resources,
             frames,
-            regions: &mut self.regions,
-            clips: &mut self.clips,
-            opaque,
         };
-        run.pass(target, pass)
+        run.pass(&mut self.clips, target, opaque, pass)
     }
 
     fn scroll(&mut self, source: Pixels, dy: i32) -> Status {
@@ -1347,13 +1336,16 @@ struct Run<'a> {
     device: &'a Device,
     resources: &'a IdMap<render::Id, GpuTexture>,
     frames: Option<&'a HashMap<render::Id, Shown>>,
-    regions: &'a mut Vec<NativeRect>,
-    clips: &'a mut Vec<ClipFrame>,
-    opaque: bool,
 }
 
 impl Run<'_> {
-    fn pass(&mut self, target: Option<&GpuTexture>, pass: Drawn<'_>) -> Status {
+    fn pass(
+        &mut self,
+        clips: &mut PassClips<Group>,
+        target: Option<&GpuTexture>,
+        opaque: bool,
+        pass: Drawn<'_>,
+    ) -> Status {
         let bounds = match target {
             Some(texture) => NativeRect {
                 x: pass.origin[0],
@@ -1371,102 +1363,55 @@ impl Run<'_> {
                 }
             }),
         };
-        self.regions.clear();
-        for damage in pass.damage {
-            let region = NativeRect {
-                x: pass.origin[0].saturating_add(damage.x),
-                y: pass.origin[1].saturating_add(damage.y),
-                w: damage.w.min(i32::MAX as u32) as i32,
-                h: damage.h.min(i32::MAX as u32) as i32,
-            }
-            .intersect(bounds);
-            if region.w > 0 && region.h > 0 {
-                self.regions.push(region);
-            }
-        }
-        if self.regions.is_empty() {
+        if !clips.start(pass.damage, pass.origin, bounds) {
             return Ok(());
         }
-        self.clips.clear();
-        let result = self.execute(target, bounds, pass);
+        let result = self.execute(clips, target.map(|texture| (texture, bounds)), opaque, pass);
         if result.is_err() {
-            for frame in self.clips.drain(..) {
-                if let Some(group) = frame.group {
-                    self.draw.cancel_group(group);
-                }
+            for group in clips.abandoned() {
+                self.draw.cancel_group(group);
             }
             self.draw.discard_pending();
         }
         result
     }
 
-    fn execute(&mut self, target: Option<&GpuTexture>, bounds: NativeRect, pass: Drawn<'_>) -> Status {
-        if let Some(texture) = target {
-            self.draw
-                .set_target_override(self.device, Some((texture, bounds)), self.opaque)
-                .map_err(draw_error)?;
+    fn execute(
+        &mut self,
+        clips: &mut PassClips<Group>,
+        layer: Option<(&GpuTexture, NativeRect)>,
+        opaque: bool,
+        pass: Drawn<'_>,
+    ) -> Status {
+        if layer.is_some() {
+            self.draw.set_target_override(self.device, layer, opaque).map_err(draw_error)?;
         }
         if let Load::Clear(color) = pass.load {
-            for region in self.regions.iter() {
+            for region in clips.regions() {
                 self.draw.clear_rect(self.device, *region, color).map_err(draw_error)?;
             }
         }
-        let single = self.regions.len() == 1;
-        let mut want = self.regions.iter().skip(1).fold(self.regions[0], |a, b| a.union(*b));
-        let mut inside = single || self.regions.iter().any(|region| region.contains_rect(want));
-        for (index, op) in pass.draws.iter().enumerate() {
-            match op {
-                Draw::PushClip { rect, radius } => {
-                    let rect = rect.to_pixel_rect();
-                    let radius = native_scalar(radius);
-                    let next = want.intersect(rect);
-                    let group = if next.w > 0 && next.h > 0 && rounds(rect, radius, next)
-                        && reaches_corner(pass.draws.after(index + 1), rect, radius, next)
-                    {
-                        self.draw.set_clip(want);
-                        Some(self.draw.begin_group(self.device, rect, radius).map_err(draw_error)?)
-                    } else {
-                        None
-                    };
-                    self.clips.push(ClipFrame { prior: want, inside, group });
-                    want = next;
-                    inside = single || self.regions.iter().any(|region| region.contains_rect(want));
-                }
-                Draw::PopClip => {
-                    let frame = self
-                        .clips
-                        .pop()
-                        .ok_or(Error::InvalidArgument("unbalanced clip stack"))?;
-                    if let Some(group) = frame.group {
-                        self.draw.end_group(self.device, group).map_err(draw_error)?;
-                    }
-                    want = frame.prior;
-                    inside = frame.inside;
-                }
-                ref draw => {
-                    if want.w <= 0 || want.h <= 0 {
-                        continue;
-                    }
-                    if inside {
-                        self.paint(want, draw)?;
-                    } else {
-                        for i in 0..self.regions.len() {
-                            let clip = want.intersect(self.regions[i]);
-                            if clip.w > 0 && clip.h > 0 {
-                                self.paint(clip, draw)?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if target.is_some() {
+        clips.draw(pass.draws, self)?;
+        if layer.is_some() {
             self.draw.flush(self.device).map_err(draw_error)?;
             self.draw
                 .set_target_override(self.device, None, false)
                 .map_err(draw_error)?;
         }
         Ok(())
+    }
+}
+
+impl Painter for Run<'_> {
+    type Group = Group;
+
+    fn begin_group(&mut self, clip: NativeRect, rect: NativeRect, radius: i32) -> Result<Option<Group>, Error> {
+        self.draw.set_clip(clip);
+        self.draw.begin_group(self.device, rect, radius).map(Some).map_err(draw_error)
+    }
+
+    fn end_group(&mut self, group: Group) -> Status {
+        self.draw.end_group(self.device, group).map_err(draw_error)
     }
 
     fn paint(&mut self, clip: NativeRect, op: &Draw<'_>) -> Status {

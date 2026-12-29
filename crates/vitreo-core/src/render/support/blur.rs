@@ -19,8 +19,34 @@ pub fn shadow_shape(rect: Rect, radius: i32, offset: [i32; 2], spread: i32, inse
     (shape, radius)
 }
 
+/// How a backdrop is blurred: on a copy a quarter or half as wide and high, or on one of its own size.
+#[derive(Debug, PartialEq)]
+pub enum BlurPath {
+    Quarter([i32; 3]),
+    Half(&'static [i32]),
+    Full(i32),
+}
+
+/// The blur on the smallest copy that still looks right, and the part of `bounds` it reads to show `visible`.
+pub fn choose_blur(bounds: Rect, visible: Rect, blur: i32) -> (BlurPath, Rect) {
+    if blur >= 12 && bounds.w >= 8 && bounds.h >= 8 {
+        let radii = scaled_blur_radii(blur);
+        let support = (radii.iter().sum::<i32>() + 1) * 4 + 4;
+        let roi = bounds.intersect(visible.inflate(support));
+        if roi.w >= 8 && roi.h >= 8 {
+            return (BlurPath::Quarter(radii), roi);
+        }
+    }
+    let radius = (blur as f32 * 0.56).round().max(1.0) as i32;
+    if let Some(boxes) = halved_blur_boxes(radius) {
+        let roi = halved_roi(bounds, visible, 2 * boxes.iter().sum::<i32>() + 2);
+        return (BlurPath::Half(boxes), roi);
+    }
+    (BlurPath::Full(radius), bounds.intersect(visible.inflate(radius * 3)))
+}
+
 /// Half-res box radii matching the variance of 3 full-res passes of `radius` (accounting for 2x scale variance).
-pub fn halved_blur_boxes(radius: i32) -> Option<&'static [i32]> {
+fn halved_blur_boxes(radius: i32) -> Option<&'static [i32]> {
     Some(match radius {
         2 => &[1, 1],
         3 => &[1, 2],
@@ -31,7 +57,7 @@ pub fn halved_blur_boxes(radius: i32) -> Option<&'static [i32]> {
     })
 }
 
-pub fn halved_roi(bounds: Rect, visible: Rect, support: i32) -> Rect {
+fn halved_roi(bounds: Rect, visible: Rect, support: i32) -> Rect {
     let span = |origin: i32, size: i32, from: i32, to: i32| {
         let start = (from - support - origin).max(0) / 2 * 2;
         let end = ((to + support - origin + 1) / 2 * 2).min(size);
@@ -68,7 +94,7 @@ pub fn joined_boxes(radii: &[i32]) -> Option<(f32, [[f32; 2]; 6])> {
     Some((kernel[reach] as f32, pairs))
 }
 
-pub fn scaled_blur_radii(blur: i32) -> [i32; 3] {
+fn scaled_blur_radii(blur: i32) -> [i32; 3] {
     let radius = ((blur as f32 * 0.56).round() as i32).max(1);
     let variance = (radius * (radius + 1)) as f32 / 16.0;
     let low = ((1.0 + 4.0 * variance).sqrt() * 0.5 - 0.5).floor() as i32;
@@ -119,5 +145,24 @@ mod tests {
             assert!((got / full).sqrt() > 0.97 && (got / full).sqrt() < 1.06, "radius {radius}: {got} for {full}");
         }
         assert!(halved_blur_boxes(1).is_none() && halved_blur_boxes(7).is_none());
+    }
+
+    #[test]
+    fn a_backdrop_takes_the_smallest_copy_its_blur_allows() {
+        let bounds = Rect { x: 0, y: 0, w: 200, h: 100 };
+        let path = |bounds, blur| choose_blur(bounds, bounds, blur).0;
+        assert_eq!(path(bounds, 1), BlurPath::Full(1));
+        assert!(matches!(path(bounds, 4), BlurPath::Half(_)));
+        assert!(matches!(path(bounds, 11), BlurPath::Half(_)));
+        assert!(matches!(path(bounds, 12), BlurPath::Quarter(_)));
+        let thin = Rect { h: 7, ..bounds };
+        assert_eq!(path(thin, 40), BlurPath::Full(22));
+    }
+
+    #[test]
+    fn a_blur_reads_as_far_past_what_shows_as_it_reaches() {
+        let bounds = Rect { x: 0, y: 0, w: 200, h: 100 };
+        let (_, roi) = choose_blur(bounds, Rect { x: 50, y: 0, w: 10, h: 10 }, 1);
+        assert_eq!((roi.x, roi.y, roi.w, roi.h), (47, 0, 16, 13));
     }
 }
