@@ -59,4 +59,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - run: cargo test -p vitreo-wgpu --lib --locked -- --test-threads=1
+      - name: vitreo-wgpu on Metal
+        shell: bash
+        run: |
+          cargo test -p vitreo-wgpu --lib --locked -- --test-threads=1 --show-output | tee metal.log
+          if grep -q "there is no wgpu adapter" metal.log; then echo "::error::no metal adapter"; exit 1; fi
