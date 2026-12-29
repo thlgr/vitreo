@@ -20,21 +20,18 @@ const EFFECT_SOURCE: &str = concat!(include_str!("shaders/quad.wgsl"), include_s
 const BLIT_SOURCE: &str = include_str!("shaders/blit.wgsl");
 
 #[derive(Default)]
-pub(crate) struct Health {
-    held: Mutex<Option<Error>>,
-    logged: AtomicBool,
-}
+pub(crate) struct ErrorLatch(Mutex<Option<Error>>);
 
-impl Health {
+impl ErrorLatch {
     pub fn note(&self, error: Error) {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if held.is_none() || error == Error::DeviceLost {
             *held = Some(error);
         }
     }
 
     pub fn check(&self) -> Status {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match *held {
             Some(Error::DeviceLost) => Err(Error::DeviceLost),
             _ => held.take().map_or(Ok(()), Err),
@@ -42,16 +39,23 @@ impl Health {
     }
 
     fn is_lost(&self) -> bool {
-        *self.held.lock().unwrap_or_else(PoisonError::into_inner) == Some(Error::DeviceLost)
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) == Some(Error::DeviceLost)
     }
+}
 
+#[derive(Default)]
+pub(crate) struct DeviceErrors {
+    pub latch: ErrorLatch,
+    logged: AtomicBool,
+}
+
+impl DeviceErrors {
     fn translate(&self, error: wgpu::Error) -> Error {
         let operation = match &error {
             wgpu::Error::OutOfMemory { .. } => return Error::OutOfMemory,
             wgpu::Error::Validation { .. } => "wgpu validation",
             wgpu::Error::Internal { .. } => "wgpu internal",
         };
-        // Log only the first error so repeated frames do not flood stderr.
         if !self.logged.swap(true, Ordering::Relaxed) {
             eprintln!("vitreo-wgpu: {error}");
         }
@@ -149,7 +153,7 @@ pub(crate) struct Gpu {
     pub max_side: u32,
     pub max_layers: u32,
     pub is_cpu: bool,
-    pub health: Arc<Health>,
+    pub errors: Arc<DeviceErrors>,
     pub tally: Tally,
     next_serial: Cell<u64>,
     batch_shader: wgpu::ShaderModule,
@@ -284,8 +288,8 @@ impl Gpu {
         }))
         .map_err(|_| Error::Driver { operation: "wgpu device", code: 0 })?;
 
-        let health = Arc::new(Health::default());
-        install_error_callbacks(&device, &health);
+        let errors = Arc::new(DeviceErrors::default());
+        install_error_callbacks(&device, &errors);
 
         let batch_layout = create_batch_layout(&device);
         let effect_layout = create_effect_layout(&device);
@@ -309,14 +313,14 @@ impl Gpu {
             nearest: create_sampler(&device, wgpu::FilterMode::Nearest, wgpu::AddressMode::ClampToEdge),
             mirror: create_sampler(&device, wgpu::FilterMode::Linear, wgpu::AddressMode::MirrorRepeat),
             blank: create_texture(&device, format, (1, 1), None, TextureKind::Picture, 0),
-            health,
+            errors,
             device,
             queue,
         };
         gpu.guard(|| {
             gpu.pipeline(Shader::Main);
         })?;
-        gpu.health.check()?;
+        gpu.errors.latch.check()?;
         Ok(gpu)
     }
 
@@ -511,27 +515,27 @@ impl Gpu {
         // Check OOM first: an allocation failure leaves an invalid object that triggers validation errors.
         let errors = [block_on(memory.pop()), block_on(internal.pop()), block_on(validation.pop())];
         // A lost device answers error scopes with None.
-        if self.health.is_lost() {
+        if self.errors.latch.is_lost() {
             return Err(Error::DeviceLost);
         }
         match errors.into_iter().flatten().next() {
-            Some(error) => Err(self.health.translate(error)),
+            Some(error) => Err(self.errors.translate(error)),
             None => Ok(value),
         }
     }
 }
 
-fn install_error_callbacks(device: &wgpu::Device, health: &Arc<Health>) {
-    let uncaptured = health.clone();
+fn install_error_callbacks(device: &wgpu::Device, errors: &Arc<DeviceErrors>) {
+    let uncaptured = errors.clone();
     device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
         let error = uncaptured.translate(error);
-        uncaptured.note(error);
+        uncaptured.latch.note(error);
     }));
-    let lost = health.clone();
+    let lost = errors.clone();
     device.set_device_lost_callback(move |reason, _| {
         // `Destroyed` is our own shutdown.
         if reason == wgpu::DeviceLostReason::Unknown {
-            lost.note(Error::DeviceLost);
+            lost.latch.note(Error::DeviceLost);
         }
     });
 }
@@ -675,6 +679,6 @@ mod tests {
         for format in [gpu.format, gpu.format.add_srgb_suffix()] {
             assert!(gpu.guard(|| gpu.blit_pipeline(format)).is_ok(), "{format:?}");
         }
-        assert_eq!(gpu.health.check(), Ok(()));
+        assert_eq!(gpu.errors.latch.check(), Ok(()));
     }
 }

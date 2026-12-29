@@ -37,7 +37,6 @@ impl Command {
     }
 }
 
-/// The pipeline of a draw, what is bound for it and the serials of the textures it reads.
 #[derive(Clone, Copy)]
 pub(crate) struct Binding<'a> {
     pub shader: Shader,
@@ -203,7 +202,7 @@ impl Frame {
     }
 
     pub fn finish_submit(&mut self, gpu: &Gpu, encoded: Status) -> Status {
-        let status = encoded.and_then(|()| gpu.health.check());
+        let status = encoded.and_then(|()| gpu.errors.latch.check());
         self.discard();
         if status.is_err() {
             self.instance_buffer = None;

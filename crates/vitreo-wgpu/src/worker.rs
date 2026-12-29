@@ -1,6 +1,6 @@
 use super::draw::{Draw, DrawCtx, Resource, TextureStorage};
 use super::frame::Frame;
-use super::gpu::{self, Counts, Gpu, Health, Metric, Window};
+use super::gpu::{self, Counts, ErrorLatch, Gpu, Metric, Window};
 use super::pages::{LayerSlot, Pages, PAGE_SIDE};
 use super::screen::{PresentStatus, Screen};
 use super::shader::{Texture, TextureKind};
@@ -69,7 +69,7 @@ pub(crate) struct Counted {
 
 #[derive(Default)]
 pub(crate) struct Shared {
-    pub failure: Health,
+    pub failure: ErrorLatch,
     report: Mutex<WorkerReport>,
     urgent: Mutex<bool>,
     wake_pause: Condvar,
@@ -273,9 +273,9 @@ impl Work for Worker {
 
     fn run(&mut self, item: Message) -> bool {
         let status = self.handle(item);
-        let health = self.renderer.as_ref().map_or(Ok(()), |renderer| renderer.gpu.health.check());
+        let device = self.renderer.as_ref().map_or(Ok(()), |renderer| renderer.gpu.errors.latch.check());
         // After device loss, subsequent calls fail with secondary errors; surface DeviceLost instead.
-        let status = if health == Err(Error::DeviceLost) { health } else { status.and(health) };
+        let status = if device == Err(Error::DeviceLost) { device } else { status.and(device) };
         match status {
             Ok(()) => true,
             Err(error) => {

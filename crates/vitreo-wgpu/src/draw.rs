@@ -4,8 +4,7 @@ use super::frame::{Binding, Frame};
 use super::gpu::{Gpu, Metric};
 use super::pages::Pages;
 use super::shader::{
-    kind, Instance, RadialSide, Sampling, Shader, Texture, TextureKind, LOOSE_SLOTS, PAGE_GLYPHS, PAGE_LOOSE,
-    PAGE_PICTURES,
+    Instance, RadialSide, Sampling, Shader, Texture, TextureKind, LOOSE_SLOTS, PAGE_GLYPHS, PAGE_LOOSE, PAGE_PICTURES,
 };
 use std::time::Instant;
 use vitreo_core::idhash::IdMap;
@@ -251,9 +250,8 @@ impl Draw {
         if dst.w <= 0.0 || dst.h <= 0.0 || opacity <= 0.0 {
             return;
         }
-        self.set_filter(ctx, filter);
         let rect = dst.to_pixel_rect();
-        let mut item = Instance::picture(rect, src, resource.size, resource.is_mask, opacity, tint, invert);
+        let item = Instance::picture(rect, src, resource.size, resource.is_mask, opacity, tint, invert);
         let shown = rect.intersect(self.clip);
         let is_large = i64::from(shown.w) * i64::from(shown.h) >= LARGE_PICTURE_PIXELS;
         let is_plain = tint.is_none() && invert <= 0.0 && !resource.is_mask;
@@ -261,14 +259,13 @@ impl Draw {
             self.flush_batch(ctx);
             if let Some(item) = self.clip_and_localize(item) {
                 let target = self.target(ctx.scene);
-                let sampling = if self.nearest { Sampling::Nearest } else { Sampling::Linear };
+                let sampling = if filter == Filter::Nearest { Sampling::Nearest } else { Sampling::Linear };
                 let effect = EffectPass { shader: Shader::Picture, source, auxiliary: None, sampling };
                 draw_effect(ctx, &[item], target, target.bounds(), effect);
             }
             return;
         }
-        item.page = self.bind_page(ctx, &resource.storage);
-        self.push_instance(ctx, item);
+        self.push_textured(ctx, item, &resource.storage, Some(filter));
     }
 
     fn draw_glyph(&mut self, ctx: &mut DrawCtx<'_>, resource: &Resource, glyph: &Glyph, color: Color, params: LcdParams) {
@@ -284,43 +281,46 @@ impl Draw {
         if visible.w <= 0 || visible.h <= 0 || alpha <= 0.0 {
             return;
         }
-        let page = self.bind_page(ctx, &resource.storage);
         let src_origin = [src.x + visible.x - rect.x, src.y + visible.y - rect.y];
-        let item = Instance::glyph(visible, rgb, page, src_origin, resource.is_mask, params);
-        self.push_instance(ctx, item);
+        let item = Instance::glyph(visible, rgb, src_origin, resource.is_mask, params);
+        // Glyphs are read texel by texel, so they go into a batch of either filter.
+        self.push_textured(ctx, item, &resource.storage, None);
     }
 
-    fn bind_page(&mut self, ctx: &mut DrawCtx<'_>, storage: &TextureStorage) -> u16 {
-        match storage {
-            TextureStorage::Loose(texture) => self.bind_loose_slot(ctx, texture),
+    pub(super) fn push_instance(&mut self, ctx: &mut DrawCtx<'_>, item: Instance) {
+        if let Some(item) = self.clip_and_localize(item) {
+            self.queue(ctx, item);
+        }
+    }
+
+    // A flush unbinds the loose textures, so nothing may flush between binding the item's own and queueing it.
+    pub(super) fn push_textured(
+        &mut self,
+        ctx: &mut DrawCtx<'_>,
+        item: Instance,
+        storage: &TextureStorage,
+        filter: Option<Filter>,
+    ) {
+        let Some(mut item) = self.clip_and_localize(item) else { return };
+        if let Some(filter) = filter {
+            self.set_filter(ctx, filter);
+        }
+        item.page = match storage {
+            TextureStorage::Loose(texture) => PAGE_LOOSE | self.bind_loose_slot(ctx, texture) as u16,
             TextureStorage::GlyphPage(layer) => PAGE_GLYPHS | *layer as u16,
             TextureStorage::PicturePage(layer) => PAGE_PICTURES | *layer as u16,
-        }
+        };
+        self.queue(ctx, item);
     }
 
-    pub(super) fn bind_loose_slot(&mut self, ctx: &mut DrawCtx<'_>, texture: &Texture) -> u16 {
-        if self.last_loose != Some(texture.serial) {
-            self.last_loose = Some(texture.serial);
-            ctx.gpu.tally.add(Metric::PageSwitches, 1);
-        }
+    fn queue(&mut self, ctx: &mut DrawCtx<'_>, item: Instance) {
+        self.items.push(item);
         if self.items.len() == BATCH_CAPACITY {
             self.flush_batch(ctx);
         }
-        let slot = match self.loose.iter().position(|bound| bound.serial == texture.serial) {
-            Some(slot) => slot,
-            None => {
-                if self.loose.len() == LOOSE_SLOTS {
-                    self.flush_batch(ctx);
-                }
-                self.loose.push(texture.clone());
-                self.loose.len() - 1
-            }
-        };
-        PAGE_LOOSE | slot as u16
     }
 
-    // Must be called before `bind_loose_slot` so a filter change flushes before binding into the next batch.
-    pub(super) fn set_filter(&mut self, ctx: &mut DrawCtx<'_>, filter: Filter) {
+    fn set_filter(&mut self, ctx: &mut DrawCtx<'_>, filter: Filter) {
         let nearest = filter == Filter::Nearest;
         if self.nearest != nearest {
             self.flush_batch(ctx);
@@ -328,12 +328,19 @@ impl Draw {
         }
     }
 
-    pub(super) fn push_instance(&mut self, ctx: &mut DrawCtx<'_>, item: Instance) {
-        let Some(item) = self.clip_and_localize(item) else { return };
-        if self.items.len() == BATCH_CAPACITY {
+    fn bind_loose_slot(&mut self, ctx: &mut DrawCtx<'_>, texture: &Texture) -> usize {
+        if self.last_loose != Some(texture.serial) {
+            self.last_loose = Some(texture.serial);
+            ctx.gpu.tally.add(Metric::PageSwitches, 1);
+        }
+        if let Some(slot) = self.loose.iter().position(|bound| bound.serial == texture.serial) {
+            return slot;
+        }
+        if self.loose.len() == LOOSE_SLOTS {
             self.flush_batch(ctx);
         }
-        self.items.push(item);
+        self.loose.push(texture.clone());
+        self.loose.len() - 1
     }
 
     fn clip_and_localize(&self, mut item: Instance) -> Option<Instance> {
@@ -344,12 +351,7 @@ impl Draw {
         if item.clip[0] >= item.clip[2] || item.clip[1] >= item.clip[3] {
             return None;
         }
-        item.rect[0] -= origin.x as f32;
-        item.rect[1] -= origin.y as f32;
-        if matches!(item.kind, kind::RADIAL_TWO_STOP | kind::RADIAL_SEGMENT) {
-            item.p1[0] -= origin.x as f32;
-            item.p1[1] -= origin.y as f32;
-        }
+        item.localize(origin);
         Some(item)
     }
 

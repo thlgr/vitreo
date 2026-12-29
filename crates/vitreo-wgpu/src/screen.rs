@@ -110,7 +110,7 @@ impl Screen {
         if self.failures < MAX_SURFACE_FAILURES {
             return Ok(());
         }
-        gpu.health.note(Error::DeviceLost);
+        gpu.errors.latch.note(Error::DeviceLost);
         Err(Error::DeviceLost)
     }
 
@@ -154,7 +154,7 @@ impl Screen {
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 frame.discard();
-                gpu.health.check()?;
+                gpu.errors.latch.check()?;
                 return Err(Error::Driver { operation: "taking the window's next texture", code: 0 });
             }
         };
