@@ -19,7 +19,6 @@ pub fn shadow_shape(rect: Rect, radius: i32, offset: [i32; 2], spread: i32, inse
     (shape, radius)
 }
 
-/// How a backdrop is blurred: on a copy a quarter or half as wide and high, or on one of its own size.
 #[derive(Debug, PartialEq)]
 pub enum BlurPath {
     Quarter([i32; 3]),
@@ -27,7 +26,6 @@ pub enum BlurPath {
     Full(i32),
 }
 
-/// The blur on the smallest copy that still looks right, and the part of `bounds` it reads to show `visible`.
 pub fn choose_blur(bounds: Rect, visible: Rect, blur: i32) -> (BlurPath, Rect) {
     if blur >= 12 && bounds.w >= 8 && bounds.h >= 8 {
         let radii = scaled_blur_radii(blur);
@@ -57,6 +55,7 @@ fn halved_blur_boxes(radius: i32) -> Option<&'static [i32]> {
     })
 }
 
+// Whole 2x2 cells counted from the box's corner, so a partial repaint blurs the same cells as a full one.
 fn halved_roi(bounds: Rect, visible: Rect, support: i32) -> Rect {
     let span = |origin: i32, size: i32, from: i32, to: i32| {
         let start = (from - support - origin).max(0) / 2 * 2;

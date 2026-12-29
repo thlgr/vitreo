@@ -2,17 +2,14 @@ use super::{native_scalar, pass::{reaches_corner, rounds}, Draws};
 use crate::render::{Draw, Error, Pixels, Status};
 use crate::Rect;
 
-/// What draws a pass once `PassClips` has worked out where each draw may land.
 pub trait Painter {
     type Group;
 
-    /// Opens a rounded clip whose corners show; the draws up to `end_group` belong to it.
     fn begin_group(&mut self, clip: Rect, rect: Rect, radius: i32) -> Result<Option<Self::Group>, Error>;
     fn end_group(&mut self, group: Self::Group) -> Status;
     fn paint(&mut self, clip: Rect, draw: &Draw<'_>) -> Status;
 }
 
-/// The damage and the open clips of a pass, kept from one pass to the next for their memory.
 pub struct PassClips<G> {
     regions: Vec<Rect>,
     open: Vec<OpenClip<G>>,
@@ -31,7 +28,6 @@ impl<G> Default for PassClips<G> {
 }
 
 impl<G> PassClips<G> {
-    /// Starts a pass over the damage that lies in `bounds`, and returns whether any does.
     pub fn start(&mut self, damage: &[Pixels], origin: [i32; 2], bounds: Rect) -> bool {
         self.open.clear();
         self.regions.clear();
@@ -52,7 +48,6 @@ impl<G> PassClips<G> {
         &self.regions
     }
 
-    /// The groups an error left open.
     pub fn abandoned(&mut self) -> impl Iterator<Item = G> + '_ {
         self.open.drain(..).filter_map(|clip| clip.group)
     }
