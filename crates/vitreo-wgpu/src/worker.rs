@@ -112,67 +112,92 @@ impl Worker {
 
     fn handle(&mut self, message: Message) -> Status {
         match message {
-            Message::Open(window) => {
-                let opened = Renderer::open(window).map(|(renderer, info)| {
-                    self.renderer = Some(renderer);
-                    info
-                });
-                self.shared.report().opened = Some(opened);
-                return Ok(());
+            Message::Open(window) => self.open(window),
+            Message::Configure(config) => self.configure(&config),
+            Message::Create { id, size, format, usage, bytes } => {
+                self.with_renderer(|renderer| renderer.create(id, size, format, usage, bytes))
             }
+            Message::Write { id, region, bytes } => self.with_renderer(|renderer| renderer.write(id, region, &bytes)),
+            Message::Destroy(id) => self.with_renderer(|renderer| renderer.destroy(id)),
+            Message::Batch(batch) => self.batch(batch),
+            Message::Scroll { .. } if self.frame_failed => Ok(()),
+            Message::Scroll { source, dy } => self.with_renderer(|renderer| renderer.scroll(source, dy)),
+            Message::Present(damage) => self.present(&damage),
+            Message::Idle => self.idle(),
+            Message::Abort => self.abort(),
             Message::Close => {
                 self.renderer = None;
-                return Ok(());
-            }
-            Message::Present(damage) => return self.present(&damage),
-            Message::Idle => return self.idle(),
-            _ => {}
-        }
-        let Some(renderer) = &mut self.renderer else { return Ok(()) };
-        match message {
-            Message::Configure(config) => {
-                let configured = renderer.configure(&config);
-                self.shared.report().configured = Some(configured);
-                Ok(())
-            }
-            Message::Create { id, size, format, usage, bytes } => renderer.create(id, size, format, usage, bytes),
-            Message::Write { id, region, bytes } => renderer.write(id, region, &bytes),
-            Message::Destroy(id) => renderer.destroy(id),
-            Message::Batch(mut batch) => {
-                let status = if self.frame_failed { Ok(()) } else { renderer.batch(&batch) };
-                batch.clear();
-                self.shared.report().recycled_batches.push(batch);
-                status
-            }
-            Message::Scroll { source, dy } if !self.frame_failed => renderer.scroll(source, dy),
-            // Draws into persistent layers remain valid even when a frame is aborted.
-            Message::Abort if !std::mem::take(&mut self.frame_failed) => renderer.submit(),
-            #[cfg(test)]
-            Message::Read => {
-                let pixels = renderer.read()?;
-                self.shared.report().pixels = Some(pixels);
                 Ok(())
             }
             #[cfg(test)]
-            Message::Count => {
-                renderer.submit()?;
-                let (uploads, textures) = renderer.take_test_counts();
-                self.flush_counts();
-                let mut report = self.shared.report();
-                let counts = std::mem::take(&mut report.counts);
-                report.counted = Some(Counted {
-                    draws: counts.get(Metric::DrawCalls),
-                    passes: counts.get(Metric::RenderPasses),
-                    copies: counts.get(Metric::Copies),
-                    uploads,
-                    textures,
-                });
-                Ok(())
-            }
+            Message::Read => self.read(),
+            #[cfg(test)]
+            Message::Count => self.count(),
             #[cfg(test)]
             Message::Fail(error) => Err(error),
-            _ => Ok(()),
         }
+    }
+
+    // There is no renderer once opening it failed, which `Open` has already reported.
+    fn with_renderer(&mut self, act: impl FnOnce(&mut Renderer) -> Status) -> Status {
+        self.renderer.as_mut().map_or(Ok(()), act)
+    }
+
+    fn open(&mut self, window: Option<Window>) -> Status {
+        let opened = Renderer::open(window).map(|(renderer, info)| {
+            self.renderer = Some(renderer);
+            info
+        });
+        self.shared.report().opened = Some(opened);
+        Ok(())
+    }
+
+    fn configure(&mut self, config: &Config) -> Status {
+        let Some(renderer) = &mut self.renderer else { return Ok(()) };
+        let configured = renderer.configure(config);
+        self.shared.report().configured = Some(configured);
+        Ok(())
+    }
+
+    fn batch(&mut self, mut batch: Batch) -> Status {
+        let status = if self.frame_failed { Ok(()) } else { self.with_renderer(|renderer| renderer.batch(&batch)) };
+        batch.clear();
+        self.shared.report().recycled_batches.push(batch);
+        status
+    }
+
+    fn abort(&mut self) -> Status {
+        if std::mem::take(&mut self.frame_failed) {
+            return Ok(());
+        }
+        // Draws into persistent layers remain valid even when a frame is aborted.
+        self.with_renderer(Renderer::submit)
+    }
+
+    #[cfg(test)]
+    fn read(&mut self) -> Status {
+        let Some(renderer) = &mut self.renderer else { return Ok(()) };
+        let pixels = renderer.read()?;
+        self.shared.report().pixels = Some(pixels);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn count(&mut self) -> Status {
+        let Some(renderer) = &mut self.renderer else { return Ok(()) };
+        renderer.submit()?;
+        let (uploads, textures) = renderer.take_test_counts();
+        self.flush_counts();
+        let mut report = self.shared.report();
+        let counts = std::mem::take(&mut report.counts);
+        report.counted = Some(Counted {
+            draws: counts.get(Metric::DrawCalls),
+            passes: counts.get(Metric::RenderPasses),
+            copies: counts.get(Metric::Copies),
+            uploads,
+            textures,
+        });
+        Ok(())
     }
 
     fn present(&mut self, damage: &[Rect]) -> Status {
@@ -183,7 +208,7 @@ impl Worker {
         }
         let Some(renderer) = &mut self.renderer else { return Ok(()) };
         let shown = if renderer.screen.is_some() {
-            renderer.flush()?;
+            renderer.flush();
             self.show(damage)
         } else {
             renderer.submit()
@@ -198,7 +223,6 @@ impl Worker {
 
     fn show(&mut self, damage: &[Rect]) -> Status {
         let Some(Renderer { screen: Some(screen), gpu, frame, scene, .. }) = &mut self.renderer else { return Ok(()) };
-        let _timed = gpu.tally.time(Metric::FlipTime);
         let status = screen.show(gpu, frame, scene, damage);
         self.present_pending = !matches!(status, Ok(PresentStatus::Presented));
         status.map(drop)
@@ -208,7 +232,7 @@ impl Worker {
         // Retry a deferred present during idle in case the host has no further draws queued.
         if self.present_pending && !self.frame_failed {
             if let Some(renderer) = &mut self.renderer {
-                renderer.flush()?;
+                renderer.flush();
             }
             self.show(&[])?;
         }
@@ -332,13 +356,13 @@ impl Renderer {
         (&mut self.draw, ctx)
     }
 
-    fn flush(&mut self) -> Status {
+    fn flush(&mut self) {
         let (draw, mut ctx) = self.draw_context();
-        draw.flush(&mut ctx)
+        draw.flush_batch(&mut ctx);
     }
 
     fn submit(&mut self) -> Status {
-        self.flush()?;
+        self.flush();
         self.frame.submit(&self.gpu)
     }
 
@@ -349,7 +373,7 @@ impl Renderer {
 
     // Queue writes and texture drops take effect before the next submit, so flush pending readers first.
     fn flush_if_in_use(&mut self, serial: u64) -> Status {
-        self.flush()?;
+        self.flush();
         if self.frame.uses(serial) {
             self.frame.submit(&self.gpu)?;
         }
@@ -417,7 +441,7 @@ impl Renderer {
     }
 
     fn alloc_page_layer(&mut self, is_mask: bool) -> Result<Option<LayerSlot>, Error> {
-        self.flush()?;
+        self.flush();
         let pages = if is_mask { &mut self.glyphs } else { &mut self.pictures };
         let old_serial = pages.array().serial;
         let slot = pages.take(&self.gpu, &mut self.frame)?;
@@ -446,7 +470,7 @@ impl Renderer {
         if covers_whole {
             self.stale_layers.remove(&id);
         } else {
-            self.clear_if_stale(id)?;
+            self.clear_if_stale(id);
         }
         self.flush_if_in_use(texture.serial)?;
         #[cfg(test)]
@@ -475,7 +499,8 @@ impl Renderer {
         let (texture, _) = self.resolve_texture(&resource.storage);
         // Target layers return to the pool, so future writes to them are ordered after queued frame commands.
         let freed = if texture.kind == TextureKind::Target {
-            self.flush()
+            self.flush();
+            Ok(())
         } else {
             self.flush_if_in_use(texture.serial)
         };
@@ -494,26 +519,25 @@ impl Renderer {
         freed
     }
 
-    fn clear_if_stale(&mut self, id: Id) -> Status {
+    fn clear_if_stale(&mut self, id: Id) {
         if self.stale_layers.remove(&id) {
-            self.flush()?;
+            self.flush();
             if let Some(Resource { storage: TextureStorage::Loose(texture), .. }) = self.resources.get(&id) {
                 self.frame.clear(texture, [0; 4]);
             }
         }
-        Ok(())
     }
 
-    fn clear_stale_for_pass(&mut self, pass: &Drawn<'_>) -> Status {
+    fn clear_stale_for_pass(&mut self, pass: &Drawn<'_>) {
         if self.stale_layers.is_empty() {
-            return Ok(());
+            return;
         }
         for draw in pass.draws.iter() {
             match draw {
-                render::Draw::Image { id, .. } => self.clear_if_stale(id)?,
+                render::Draw::Image { id, .. } => self.clear_if_stale(id),
                 render::Draw::Text { glyphs, .. } => {
                     for glyph in glyphs {
-                        self.clear_if_stale(glyph.atlas)?;
+                        self.clear_if_stale(glyph.atlas);
                     }
                 }
                 _ => {}
@@ -522,10 +546,9 @@ impl Renderer {
         match pass.target {
             Target::Texture(id) if matches!(pass.load, Load::Clear(_)) && self.damage_covers_resource(id, pass.damage) => {
                 self.stale_layers.remove(&id);
-                Ok(())
             }
             Target::Texture(id) => self.clear_if_stale(id),
-            Target::Scene => Ok(()),
+            Target::Scene => {}
         }
     }
 
@@ -553,7 +576,7 @@ impl Renderer {
     }
 
     fn pass(&mut self, pass: Drawn<'_>) -> Status {
-        self.clear_stale_for_pass(&pass)?;
+        self.clear_stale_for_pass(&pass);
         let opaque = self.update_layer_opacity(&pass);
         let (draw, mut ctx) = self.draw_context();
         let target = match pass.target {

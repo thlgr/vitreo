@@ -1,5 +1,6 @@
 use super::cache::{rgba_bytes, BindGroupCache, BindGroupKey, ShadowCache, SurfacePool};
-use super::frame::Frame;
+use super::effects::Shadow;
+use super::frame::{Binding, Frame};
 use super::gpu::{Gpu, Metric};
 use super::pages::Pages;
 use super::shader::{
@@ -9,7 +10,7 @@ use super::shader::{
 use std::time::Instant;
 use vitreo_core::idhash::IdMap;
 use vitreo_core::render::support::{
-    corner_squares, native_scalar, reaches_corner, render_color, rounds, target_local, Drawn,
+    corner_squares, native_scalar, render_color, target_local, Drawn, Painter, PassClips,
 };
 use vitreo_core::render::{
     self, Color, Error, Filter, Glyph, GlyphKind, Id, LcdParams, Load, Pixels, Status,
@@ -54,17 +55,20 @@ pub(super) struct Layer {
     opaque: bool,
 }
 
+struct Picture {
+    src: Pixels,
+    dst: render::Rect,
+    filter: Filter,
+    opacity: f32,
+    tint: Option<Color>,
+    invert: f32,
+}
+
 struct RoundedClip {
     underlay: usize,
     rect: Rect,
     roi: Rect,
     radius: i32,
-}
-
-struct ClipFrame {
-    prior: Rect,
-    within_single_region: bool,
-    rounded: Option<RoundedClip>,
 }
 
 pub(crate) struct Draw {
@@ -75,8 +79,7 @@ pub(crate) struct Draw {
     groups: BindGroupCache<wgpu::BindGroup>,
     pub(super) clip: Rect,
     pub(super) layer: Option<Layer>,
-    regions: Vec<Rect>,
-    clips: Vec<ClipFrame>,
+    clips: PassClips<RoundedClip>,
     pub(super) surfaces: SurfacePool<Texture>,
     pub(super) shadows: ShadowCache,
 }
@@ -91,8 +94,7 @@ impl Draw {
             groups: BindGroupCache::new(),
             clip: Rect { x: 0, y: 0, w: 0, h: 0 },
             layer: None,
-            regions: Vec::new(),
-            clips: Vec::new(),
+            clips: PassClips::default(),
             surfaces: SurfacePool::new(),
             shadows: ShadowCache::new(),
         }
@@ -103,15 +105,19 @@ impl Draw {
             Some(texture) => Rect { x: pass.origin[0], y: pass.origin[1], ..texture.bounds() },
             None => ctx.scene.bounds(),
         };
-        let mut regions = std::mem::take(&mut self.regions);
-        collect_damage_regions(pass.damage, pass.origin, bounds, &mut regions);
+        let mut clips = std::mem::take(&mut self.clips);
         let mut result = Ok(());
-        if !regions.is_empty() {
+        if clips.start(pass.damage, pass.origin, bounds) {
             if let Some(texture) = target {
                 self.flush_batch(ctx);
                 self.layer = Some(Layer { texture: texture.clone(), bounds, opaque });
             }
-            result = self.execute(ctx, &regions, pass);
+            if let Load::Clear(color) = pass.load {
+                for &region in clips.regions() {
+                    self.clear_rect(ctx, region, color);
+                }
+            }
+            result = clips.draw(pass.draws, &mut PassPainter { draw: self, ctx });
             if result.is_err() {
                 self.discard();
             } else if target.is_some() {
@@ -119,66 +125,13 @@ impl Draw {
                 self.layer = None;
             }
         }
-        self.regions = regions;
+        self.clips = clips;
         result
     }
 
-    fn execute(&mut self, ctx: &mut DrawCtx<'_>, regions: &[Rect], pass: Drawn<'_>) -> Status {
-        if let Load::Clear(color) = pass.load {
-            for &region in regions {
-                self.clear_rect(ctx, region, color);
-            }
-        }
-        let single_region = regions.len() == 1;
-        let mut active_clip = regions.iter().skip(1).fold(regions[0], |a, b| a.union(*b));
-        let mut within_single_region = single_region || regions.iter().any(|region| region.contains_rect(active_clip));
-        for (index, op) in pass.draws.iter().enumerate() {
-            match op {
-                render::Draw::PushClip { rect, radius } => {
-                    let rect = rect.to_pixel_rect();
-                    let radius = native_scalar(radius);
-                    let next_clip = active_clip.intersect(rect);
-                    let rounded = if next_clip.w > 0
-                        && next_clip.h > 0
-                        && rounds(rect, radius, next_clip)
-                        && reaches_corner(pass.draws.after(index + 1), rect, radius, next_clip)
-                    {
-                        self.clip = active_clip;
-                        self.begin_rounded_clip(ctx, rect, radius)?
-                    } else {
-                        None
-                    };
-                    self.clips.push(ClipFrame { prior: active_clip, within_single_region, rounded });
-                    active_clip = next_clip;
-                    within_single_region =
-                        single_region || regions.iter().any(|region| region.contains_rect(active_clip));
-                }
-                render::Draw::PopClip => {
-                    let frame = self.clips.pop().ok_or(Error::InvalidArgument("unbalanced clip stack"))?;
-                    if let Some(rounded) = frame.rounded {
-                        self.end_rounded_clip(ctx, rounded)?;
-                    }
-                    active_clip = frame.prior;
-                    within_single_region = frame.within_single_region;
-                }
-                _ if active_clip.w <= 0 || active_clip.h <= 0 => {}
-                draw if within_single_region => self.paint(ctx, active_clip, draw)?,
-                draw => {
-                    for &region in regions {
-                        let clip = active_clip.intersect(region);
-                        if clip.w > 0 && clip.h > 0 {
-                            self.paint(ctx, clip, draw)?;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn paint(&mut self, ctx: &mut DrawCtx<'_>, clip: Rect, draw: render::Draw<'_>) -> Status {
+    fn paint(&mut self, ctx: &mut DrawCtx<'_>, clip: Rect, draw: &render::Draw<'_>) -> Status {
         self.clip = clip;
-        match draw {
+        match *draw {
             render::Draw::Fill { rect, radius, color } => {
                 let (rgb, alpha) = render_color(color);
                 self.draw_fill(ctx, rect.to_pixel_rect(), rgb, alpha, native_scalar(radius));
@@ -202,21 +155,19 @@ impl Draw {
                     .resources
                     .get(&id)
                     .ok_or(Error::InvalidArgument("image texture is unavailable"))?;
-                self.draw_image(ctx, resource, src, dst, filter, opacity, tint, invert);
+                self.draw_image(ctx, resource, Picture { src, dst, filter, opacity, tint, invert });
             }
             render::Draw::Shadow { rect, radius, offset, blur, spread, inset, color } => {
-                let (rgb, alpha) = render_color(color);
-                self.shadow(
-                    ctx,
-                    rect.to_pixel_rect(),
-                    rgb,
-                    alpha,
-                    native_scalar(blur),
-                    native_scalar(radius),
-                    [native_scalar(offset[0]), native_scalar(offset[1])],
-                    native_scalar(spread),
+                let shadow = Shadow {
+                    rect: rect.to_pixel_rect(),
+                    radius: native_scalar(radius),
+                    offset: offset.map(native_scalar),
+                    blur: native_scalar(blur),
+                    spread: native_scalar(spread),
                     inset,
-                )?;
+                    color,
+                };
+                self.draw_shadow(ctx, shadow)?;
             }
             render::Draw::Backdrop { rect, radius, blur } => {
                 self.backdrop(ctx, rect.to_pixel_rect(), native_scalar(blur), native_scalar(radius))?;
@@ -295,33 +246,14 @@ impl Draw {
         Ok(())
     }
 
-    fn draw_image(
-        &mut self,
-        ctx: &mut DrawCtx<'_>,
-        resource: &Resource,
-        src: Pixels,
-        dst: render::Rect,
-        filter: Filter,
-        opacity: f32,
-        tint: Option<Color>,
-        invert: f32,
-    ) {
+    fn draw_image(&mut self, ctx: &mut DrawCtx<'_>, resource: &Resource, picture: Picture) {
+        let Picture { src, dst, filter, opacity, tint, invert } = picture;
         if dst.w <= 0.0 || dst.h <= 0.0 || opacity <= 0.0 {
             return;
         }
         self.set_filter(ctx, filter);
         let rect = dst.to_pixel_rect();
-        let (rgb, tint_alpha) = tint.map_or((0xffffff, 1.0), render_color);
-        let mut item = Instance::picture(
-            rect,
-            rgb,
-            opacity * tint_alpha,
-            invert,
-            src,
-            resource.size,
-            resource.is_mask,
-            tint.is_some(),
-        );
+        let mut item = Instance::picture(rect, src, resource.size, resource.is_mask, opacity, tint, invert);
         let shown = rect.intersect(self.clip);
         let is_large = i64::from(shown.w) * i64::from(shown.h) >= LARGE_PICTURE_PIXELS;
         let is_plain = tint.is_none() && invert <= 0.0 && !resource.is_mask;
@@ -343,7 +275,8 @@ impl Draw {
         let Glyph { src, dst, kind: glyph_kind, .. } = *glyph;
         if glyph_kind == GlyphKind::Color {
             let opacity = f32::from(color[3]) / 255.0;
-            return self.draw_image(ctx, resource, src, dst, Filter::Linear, opacity, None, 0.0);
+            let picture = Picture { src, dst, filter: Filter::Linear, opacity, tint: None, invert: 0.0 };
+            return self.draw_image(ctx, resource, picture);
         }
         let rect = dst.to_pixel_rect();
         let visible = rect.intersect(self.clip);
@@ -435,12 +368,7 @@ impl Draw {
         }
     }
 
-    pub fn flush(&mut self, ctx: &mut DrawCtx<'_>) -> Status {
-        self.flush_batch(ctx);
-        Ok(())
-    }
-
-    pub(super) fn flush_batch(&mut self, ctx: &mut DrawCtx<'_>) {
+    pub fn flush_batch(&mut self, ctx: &mut DrawCtx<'_>) {
         if !self.items.is_empty() {
             let target = self.layer.as_ref().map_or(ctx.scene, |layer| &layer.texture);
             draw_batch(&mut self.groups, ctx, &self.items, target, &self.loose, self.nearest);
@@ -464,7 +392,8 @@ impl Draw {
         }
         let (rgb, alpha) = render_color(color);
         let item = Instance::solid(local, rgb, alpha);
-        ctx.frame.draw(&[item], self.target(ctx.scene), local.intersect(all), Shader::Solid, None, &[]);
+        let solid = Binding { shader: Shader::Solid, group: None, reads: &[] };
+        ctx.frame.draw(&[item], self.target(ctx.scene), local.intersect(all), solid);
     }
 
     fn begin_rounded_clip(&mut self, ctx: &mut DrawCtx<'_>, rect: Rect, radius: i32) -> Result<Option<RoundedClip>, Error> {
@@ -607,7 +536,6 @@ impl Draw {
         self.loose.clear();
         self.nearest = false;
         self.layer = None;
-        self.clips.clear();
         self.surfaces.release_all();
     }
 
@@ -640,19 +568,25 @@ impl Draw {
     }
 }
 
-fn collect_damage_regions(damage: &[Pixels], origin: [i32; 2], bounds: Rect, out: &mut Vec<Rect>) {
-    out.clear();
-    for rect in damage {
-        let region = Rect {
-            x: origin[0].saturating_add(rect.x),
-            y: origin[1].saturating_add(rect.y),
-            w: rect.w.min(i32::MAX as u32) as i32,
-            h: rect.h.min(i32::MAX as u32) as i32,
-        }
-        .intersect(bounds);
-        if region.w > 0 && region.h > 0 {
-            out.push(region);
-        }
+struct PassPainter<'a, 'c> {
+    draw: &'a mut Draw,
+    ctx: &'a mut DrawCtx<'c>,
+}
+
+impl Painter for PassPainter<'_, '_> {
+    type Group = RoundedClip;
+
+    fn begin_group(&mut self, clip: Rect, rect: Rect, radius: i32) -> Result<Option<RoundedClip>, Error> {
+        self.draw.clip = clip;
+        self.draw.begin_rounded_clip(self.ctx, rect, radius)
+    }
+
+    fn end_group(&mut self, group: RoundedClip) -> Status {
+        self.draw.end_rounded_clip(self.ctx, group)
+    }
+
+    fn paint(&mut self, clip: Rect, draw: &render::Draw<'_>) -> Status {
+        self.draw.paint(self.ctx, clip, draw)
     }
 }
 
@@ -684,14 +618,14 @@ pub(super) fn draw_effect(
     // Caching effect bind groups across frames showed no measurable gain.
     let group = ctx.gpu.effect_group(source, auxiliary, sampling);
     let reads = [source.serial, auxiliary.unwrap_or(source).serial];
-    ctx.frame.draw(items, target, clip, shader, Some(&group), &reads);
+    ctx.frame.draw(items, target, clip, Binding { shader, group: Some(&group), reads: &reads });
 }
 
 pub(super) fn draw_effect_replace(ctx: &mut DrawCtx<'_>, item: Instance, target: &Texture, effect: EffectPass<'_>) {
     let EffectPass { shader, source, auxiliary, sampling } = effect;
     let group = ctx.gpu.effect_group(source, auxiliary, sampling);
     let reads = [source.serial, auxiliary.unwrap_or(source).serial];
-    ctx.frame.draw_replace(item, target, shader, &group, &reads);
+    ctx.frame.draw_replace(item, target, Binding { shader, group: Some(&group), reads: &reads });
 }
 
 fn draw_batch(
@@ -706,7 +640,8 @@ fn draw_batch(
     let sampling = if nearest { Sampling::Nearest } else { Sampling::Linear };
     let key = BindGroupKey::new([glyphs, pictures].into_iter().chain(loose).map(|texture| texture.serial), sampling);
     let group = groups.get_or_insert(key, || gpu.batch_group(glyphs, pictures, loose, nearest));
-    ctx.frame.draw(items, target, target.bounds(), Shader::Main, Some(group), key.reads());
+    let binding = Binding { shader: Shader::Main, group: Some(group), reads: key.reads() };
+    ctx.frame.draw(items, target, target.bounds(), binding);
 }
 
 #[cfg(test)]

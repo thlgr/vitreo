@@ -2,33 +2,19 @@ use super::cache::ShadowKey;
 use super::draw::{draw_effect, draw_effect_replace, Draw, DrawCtx, EffectPass, MAX_EFFECT_PIXELS};
 use super::shader::{Instance, Sampling, Shader, Texture};
 use vitreo_core::render::support::{
-    blur_support, halved_blur_boxes, halved_roi, joined_boxes, scaled_blur_radii, shadow_shape, target_local,
+    blur_support, choose_blur, joined_boxes, render_color, shadow_shape, target_local, BlurPath,
 };
-use vitreo_core::render::{Error, Filter, Status};
+use vitreo_core::render::{Color, Error, Filter, Status};
 use vitreo_core::Rect;
 
-#[derive(Debug, PartialEq)]
-enum BlurPath {
-    Quarter([i32; 3]),
-    Half(&'static [i32]),
-    Full(i32),
-}
-
-fn choose_blur(bounds: Rect, visible: Rect, blur: i32) -> (BlurPath, Rect) {
-    if blur >= 12 && bounds.w >= 8 && bounds.h >= 8 {
-        let radii = scaled_blur_radii(blur);
-        let support = (radii.iter().sum::<i32>() + 1) * 4 + 4;
-        let roi = bounds.intersect(visible.inflate(support));
-        if roi.w >= 8 && roi.h >= 8 {
-            return (BlurPath::Quarter(radii), roi);
-        }
-    }
-    let radius = (blur as f32 * 0.56).round().max(1.0) as i32;
-    if let Some(boxes) = halved_blur_boxes(radius) {
-        let roi = halved_roi(bounds, visible, 2 * boxes.iter().sum::<i32>() + 2);
-        return (BlurPath::Half(boxes), roi);
-    }
-    (BlurPath::Full(radius), bounds.intersect(visible.inflate(radius * 3)))
+pub(super) struct Shadow {
+    pub(super) rect: Rect,
+    pub(super) radius: i32,
+    pub(super) offset: [i32; 2],
+    pub(super) blur: i32,
+    pub(super) spread: i32,
+    pub(super) inset: bool,
+    pub(super) color: Color,
 }
 
 impl Draw {
@@ -175,18 +161,9 @@ impl Draw {
         Ok(())
     }
 
-    pub(super) fn shadow(
-        &mut self,
-        ctx: &mut DrawCtx<'_>,
-        rect: Rect,
-        rgb: u32,
-        alpha: f32,
-        blur: i32,
-        radius: i32,
-        offset: [i32; 2],
-        spread: i32,
-        inset: bool,
-    ) -> Status {
+    pub(super) fn draw_shadow(&mut self, ctx: &mut DrawCtx<'_>, shadow: Shadow) -> Status {
+        let Shadow { rect, radius, offset, blur, spread, inset, color } = shadow;
+        let (rgb, alpha) = render_color(color);
         if alpha <= 0.0 || rect.w <= 0 || rect.h <= 0 {
             return Ok(());
         }
@@ -341,25 +318,6 @@ fn collapsed_inset_bounds(rect: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_backdrop_takes_the_smallest_copy_its_blur_allows() {
-        let bounds = Rect { x: 0, y: 0, w: 200, h: 100 };
-        let path = |bounds, blur| choose_blur(bounds, bounds, blur).0;
-        assert_eq!(path(bounds, 1), BlurPath::Full(1));
-        assert!(matches!(path(bounds, 4), BlurPath::Half(_)));
-        assert!(matches!(path(bounds, 11), BlurPath::Half(_)));
-        assert!(matches!(path(bounds, 12), BlurPath::Quarter(_)));
-        let thin = Rect { h: 7, ..bounds };
-        assert_eq!(path(thin, 40), BlurPath::Full(22));
-    }
-
-    #[test]
-    fn a_blur_reads_as_far_past_what_shows_as_it_reaches() {
-        let bounds = Rect { x: 0, y: 0, w: 200, h: 100 };
-        let (_, roi) = choose_blur(bounds, Rect { x: 50, y: 0, w: 10, h: 10 }, 1);
-        assert_eq!((roi.x, roi.y, roi.w, roi.h), (47, 0, 16, 13));
-    }
 
     #[test]
     fn a_hole_that_is_gone_leaves_the_box_whole() {

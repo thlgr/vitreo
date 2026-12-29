@@ -87,7 +87,6 @@ pub const CASES: &[Case] = &[
     case("a_present_may_have_no_damage", frames::a_present_may_have_no_damage),
 ];
 
-/// Runs every case, each under `catch_unwind`, and panics at the end with every failure's name and message.
 pub fn run(make: Make) {
     run_without(make, &[]);
 }

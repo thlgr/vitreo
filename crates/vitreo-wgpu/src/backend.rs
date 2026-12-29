@@ -38,7 +38,7 @@ fn native_window(window: &NativeWindow) -> Result<Window, Error> {
     // SAFETY: a null name queries the current process module, which stays loaded for the process lifetime.
     handle.hinstance = NonZeroIsize::new(unsafe { GetModuleHandleW(std::ptr::null()) });
     Ok(Window {
-        display: Some(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
+        display: RawDisplayHandle::Windows(WindowsDisplayHandle::new()),
         window: RawWindowHandle::Win32(handle),
     })
 }
@@ -50,7 +50,7 @@ fn native_window(window: &NativeWindow) -> Result<Window, Error> {
 
     let display = NonNull::new(window.display()).ok_or(Error::InvalidArgument("the window has no display"))?;
     Ok(Window {
-        display: Some(RawDisplayHandle::Xlib(XlibDisplayHandle::new(Some(display), window.screen()))),
+        display: RawDisplayHandle::Xlib(XlibDisplayHandle::new(Some(display), window.screen())),
         window: RawWindowHandle::Xlib(XlibWindowHandle::new(window.window() as _)),
     })
 }

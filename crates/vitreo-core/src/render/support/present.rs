@@ -265,13 +265,11 @@ impl<W: Work> Presenter<W> {
         self.shared.lock().failed
     }
 
-    /// Returns once no job runs.
     #[cfg(windows)]
     pub fn wait(&self) {
         self.shared.idle.wait(|| self.shared.lock().running);
     }
 
-    /// Returns once no job runs.
     #[cfg(not(windows))]
     pub fn wait(&self) {
         let mut state = self.shared.lock();

@@ -266,7 +266,6 @@ pub fn a_shadow_without_blur_is_a_shape(make: Make) {
     twice(make, SCENE, |bench| {
         let area = rect(18, 16, 24, 20);
         let color = [0, 0, 60, 180];
-        // The box, offset, spread and radius of the shadow, and the shape it draws.
         let cases = [
             (0.0, [6.0, 4.0], 0.0, rect(24, 20, 24, 20), 0.0),
             (0.0, [0.0, 0.0], 5.0, rect(13, 11, 34, 30), 0.0),

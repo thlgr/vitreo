@@ -139,7 +139,7 @@ pub fn corner_squares(rect: Rect, r: i32) -> [(Rect, i32, i32); 4] {
 }
 
 /// Whether a draw touches a visible corner of a rounded clip: without one it needs no offscreen group.
-pub fn reaches_corner(draws: Draws<'_>, rect: Rect, radius: i32, visible: Rect) -> bool {
+pub(super) fn reaches_corner(draws: Draws<'_>, rect: Rect, radius: i32, visible: Rect) -> bool {
     let r = radius.clamp(0, (rect.w / 2).min(rect.h / 2).max(0));
     let corners = [
         Rect { x: rect.x, y: rect.y, w: r, h: r },
@@ -197,7 +197,7 @@ pub fn reaches_corner(draws: Draws<'_>, rect: Rect, radius: i32, visible: Rect) 
 }
 
 #[inline]
-pub fn rounds(rect: Rect, radius: i32, clip: Rect) -> bool {
+pub(super) fn rounds(rect: Rect, radius: i32, clip: Rect) -> bool {
     let r = radius.clamp(0, (rect.w / 2).min(rect.h / 2).max(0));
     if r == 0 {
         return false;

@@ -174,7 +174,7 @@ pub(crate) fn open(window: Option<Window>) -> Result<Opened, Error> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Instance::enabled_backend_features();
     // OpenGL can present to a window only when the instance itself was created for its display.
-    if let Some(display) = window.and_then(Window::display) {
+    if let Some(display) = window.map(|window| Display(window.display)) {
         descriptor = descriptor.with_display_handle(Box::new(display));
     }
     let instance = wgpu::Instance::new(descriptor.with_env());
@@ -234,19 +234,12 @@ fn rank_adapter(device: wgpu::DeviceType, backend: wgpu::Backend) -> (u8, bool, 
 
 #[derive(Clone, Copy)]
 pub(crate) struct Window {
-    pub display: Option<rwh::RawDisplayHandle>,
+    pub display: rwh::RawDisplayHandle,
     pub window: rwh::RawWindowHandle,
 }
 
 // SAFETY: plain handles; the window outlives the backend and the worker thread joins before Drop returns.
 unsafe impl Send for Window {}
-
-impl Window {
-    fn display(self) -> Option<Display> {
-        let windows = || cfg!(windows).then(|| rwh::RawDisplayHandle::Windows(rwh::WindowsDisplayHandle::new()));
-        self.display.or_else(windows).map(Display)
-    }
-}
 
 #[derive(Debug)]
 struct Display(rwh::RawDisplayHandle);

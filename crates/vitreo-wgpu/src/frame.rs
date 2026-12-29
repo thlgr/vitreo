@@ -37,6 +37,14 @@ impl Command {
     }
 }
 
+/// The pipeline of a draw, what is bound for it and the serials of the textures it reads.
+#[derive(Clone, Copy)]
+pub(crate) struct Binding<'a> {
+    pub shader: Shader,
+    pub group: Option<&'a wgpu::BindGroup>,
+    pub reads: &'a [u64],
+}
+
 pub(crate) struct Frame {
     commands: Vec<Command>,
     instances: Vec<Instance>,
@@ -54,40 +62,17 @@ impl Frame {
         }
     }
 
-    pub fn draw(
-        &mut self,
-        items: &[Instance],
-        target: &Texture,
-        clip: Rect,
-        shader: Shader,
-        group: Option<&wgpu::BindGroup>,
-        reads: &[u64],
-    ) {
-        self.push_draw(items, target, clip, shader, group, reads, false);
+    pub fn draw(&mut self, items: &[Instance], target: &Texture, clip: Rect, binding: Binding<'_>) {
+        self.push_draw(items, target, clip, binding, false);
     }
 
-    pub fn draw_replace(
-        &mut self,
-        item: Instance,
-        target: &Texture,
-        shader: Shader,
-        group: &wgpu::BindGroup,
-        reads: &[u64],
-    ) {
+    pub fn draw_replace(&mut self, item: Instance, target: &Texture, binding: Binding<'_>) {
         self.drop_trailing_for(target.serial);
-        self.push_draw(&[item], target, target.bounds(), shader, Some(group), reads, true);
+        self.push_draw(&[item], target, target.bounds(), binding, true);
     }
 
-    fn push_draw(
-        &mut self,
-        items: &[Instance],
-        target: &Texture,
-        clip: Rect,
-        shader: Shader,
-        group: Option<&wgpu::BindGroup>,
-        reads: &[u64],
-        overwrite: bool,
-    ) {
+    fn push_draw(&mut self, items: &[Instance], target: &Texture, clip: Rect, binding: Binding<'_>, overwrite: bool) {
+        let Binding { shader, group, reads } = binding;
         let clip = clip.intersect(target.bounds());
         if items.is_empty() || clip.w <= 0 || clip.h <= 0 {
             return;
