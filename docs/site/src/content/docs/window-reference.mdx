@@ -12,7 +12,7 @@ description: "API reference for window lifecycle, configuration, system integrat
 
 | Function | Description |
 | --- | --- |
-| `vitreo::run(window, app)` | Opens the initial window, runs `app` once to construct its tree, and returns when the last non-companion window closes. Returns an error on startup failure (see [Error handling](../errors/)); always errors on Linux because no default renderer is provided. |
+| `vitreo::run(window, app)` | Opens the initial window, runs `app` once to construct its tree, and returns when the last non-companion window closes. Returns an error on startup failure (see [Error handling](../errors/)). |
 | `vitreo::run_with(window, plugins, app)` | Like `vitreo::run`, using custom renderer and text engine `Plugins`. Requires manually registering an image decoder if images are used. |
 | `vitreo::default_plugins()` | Returns the default `Plugins` used by `vitreo::run` so individual plugins can be replaced. |
 | `vitreo::open(window, app)` | Queues opening an additional window. Returns an error if no app is running or window dimensions are invalid. |
@@ -193,7 +193,7 @@ Available counters:
 
 ## Linux platform notes
 
-Linux does not ship a default renderer; these notes apply when supplying a custom renderer backend.
+These notes apply to both the default renderer and custom renderer backends.
 
 | API / Feature | Linux behavior |
 | --- | --- |

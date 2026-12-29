@@ -37,14 +37,14 @@ Every UI element is a standard Rust function returning an `Element`, styled with
 
 ### Minimal core, native backends
 
-The core crate (`vitreo-core`) depends only on the Rust standard library. Platform capabilities—Direct3D 11 rendering, DirectWrite text shaping, and WIC image decoding on Windows—are provided as separate plugin crates behind clean trait boundaries.
+The core crate (`vitreo-core`) depends only on the Rust standard library. Platform capabilities—Direct3D 11 rendering, DirectWrite text shaping, and WIC image decoding on Windows, or wgpu, FreeType, and the `image` crate on Linux—are provided as separate plugin crates behind clean trait boundaries.
 
 ## Platform support and prerequisites
 
 Before getting started, note the current platform support and assumptions:
 
 - **Windows**: Full default support via Direct3D 11, DirectWrite, and WIC.
-- **Linux**: Core windowing (X11), FreeType/Fontconfig text, and image decoding are available, but no built-in GPU renderer is included yet. You can supply a custom renderer via the [Plugin API](./plugin-reference/).
+- **Linux**: Default support via X11, wgpu (Vulkan or OpenGL), FreeType/Fontconfig, and the `image` crate. Some system integrations are not implemented yet; see [Linux platform notes](./window-reference/#linux-platform-notes).
 - **macOS**: Not supported.
 - **Distribution**: vitreo is currently at version 0.1 and is added as a local path dependency rather than from crates.io.
 - **Assumptions**: These docs assume familiarity with basic Rust concepts—especially closures (`move || ...`), structs, and `Vec`—and general familiarity with CSS flexbox and hex colors.

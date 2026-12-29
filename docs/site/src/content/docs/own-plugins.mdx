@@ -193,7 +193,7 @@ Nine optional defaulted methods support optimizations such as pixel-copy blittin
 
 ## Building a Linux renderer
 
-On Linux, vitreo already provides X11 windowing, input handling, and FreeType + Fontconfig text rendering. Implementing a `Backend` that renders into an X11 window is the only missing component. `init.window` exposes `.display()`, `.window()`, and `.screen()` on Linux (and `.hwnd()` on Windows).
+On Linux, vitreo already provides X11 windowing, input handling, FreeType + Fontconfig text rendering, and a default renderer (`vitreo-wgpu`). To replace that renderer, implement a `Backend` that renders into an X11 window. `init.window` exposes `.display()`, `.window()`, and `.screen()` on Linux (and `.hwnd()` on Windows).
 
 ## Common plugin issues
 

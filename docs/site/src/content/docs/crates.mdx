@@ -26,7 +26,7 @@ vitreo = { path = "../vitreo", default-features = false, features = ["gpu", "tex
 
 | Feature | Default | Enables | When disabled |
 | --- | --- | --- | --- |
-| `gpu` | on | Hardware-accelerated rendering (`d3d11`). | `vitreo::run` returns a `no renderer` error. |
+| `gpu` | on | Hardware-accelerated rendering (`d3d11`, `wgpu`). | `vitreo::run` returns a `no renderer` error. |
 | `text` | on | Text shaping and fonts (`directwrite`, `freetype`). | `vitreo::run` returns a `no text engine` error; `load_font` and `Font` are unavailable. |
 | `images` | on | Image decoding and elements (`wic`, `image-rs`). | `img`, `image`, and image helpers are unavailable. |
 | `embed-assets` | off | Bundles an asset directory into the binary (see [Packaging and distribution](../shipping/)). | `embedded` always returns `None`. |
@@ -38,6 +38,7 @@ Backend-specific features enabled by the groups above:
 | Feature | Description |
 | --- | --- |
 | `d3d11` | Enables `vitreo-d3d11` (Windows only). |
+| `wgpu` | Enables `vitreo-wgpu` (Linux only). |
 | `directwrite` | Enables `vitreo-directwrite` (Windows only). |
 | `freetype` | Enables `vitreo-freetype` (Linux only). |
 | `wic` | Enables `vitreo-wic` (Windows only; requires `images`). |
@@ -52,22 +53,24 @@ Applications normally depend only on `vitreo`. Individual crates live under `cra
 | `vitreo` | Top-level facade re-exporting `vitreo-core` and wiring platform default plugins. | Windows, Linux |
 | `vitreo-core` | Zero-dependency core: elements, signals, layout, OS window hosts, input, and plugin traits. | Windows, Linux |
 | `vitreo-d3d11` | Direct3D 11 GPU renderer backend. | Windows |
+| `vitreo-wgpu` | wgpu GPU renderer backend, using Vulkan or OpenGL on Linux and Vulkan on Windows. | Windows, Linux |
 | `vitreo-directwrite` | DirectWrite text engine backend. | Windows |
 | `vitreo-freetype` | FreeType and Fontconfig text engine loaded dynamically from the system. | Linux |
 | `vitreo-image` | `img` element, background image loader, and decoded image cache. | Windows, Linux |
 | `vitreo-wic` | Windows Imaging Component (WIC) and Direct2D SVG image decoder. | Windows |
 | `vitreo-image-rs` | PNG, JPEG, BMP, GIF, and WebP decoder powered by the `image` crate. | Windows, Linux |
 
-Only `vitreo-image-rs` depends on external crates. Cargo records those dependencies in `Cargo.lock` on Windows as well, even though they are not compiled there.
+Only `vitreo-wgpu` and `vitreo-image-rs` depend on external crates. Cargo records those dependencies in `Cargo.lock` on Windows as well, even though they are not compiled there.
 
 ## Plugin-crate exports
 
 | API | Description |
 | --- | --- |
-| `vitreo_d3d11::backend` | Renderer constructor for `Plugins::renderer`. |
+| `vitreo_d3d11::backend` | Windows renderer constructor for `Plugins::renderer`. |
 | `vitreo_d3d11::device()` | Returns the current window's Direct3D 11 device, or `None`. |
 | `vitreo_d3d11::copy_frame(surface, texture, width, height)` | Copies a GPU texture into a `PixelSurface`. `unsafe`. |
 | `vitreo_d3d11::show_frame(surface, texture, width, height, keep)` | Displays a GPU texture without copying where supported; retains `keep` while displayed. `unsafe`. |
+| `vitreo_wgpu::backend` | Linux renderer constructor for `Plugins::renderer` (also works on Windows, with Vulkan). |
 | `vitreo_directwrite::engine` | Windows text engine constructor for `Plugins::text`. |
 | `vitreo_freetype::engine` | Linux text engine constructor for `Plugins::text`. |
 | `vitreo_wic::decode` | Windows image decoder (including SVG). |
@@ -92,7 +95,7 @@ Only `vitreo-image-rs` depends on external crates. Cargo records those dependenc
 | Platform | Requirements |
 | --- | --- |
 | Windows | Rust toolchain and C++ Build Tools with the Windows SDK (Visual Studio Build Tools). |
-| Linux | Rust toolchain and a C compiler. No built-in renderer exists yet, so `vitreo::run` returns an error (see [Architecture](../parts/)). |
+| Linux | Rust toolchain and a C compiler. Running an application also requires X11, FreeType, Fontconfig, and a Vulkan or OpenGL driver. |
 
 Other platforms are unsupported.
 
