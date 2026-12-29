@@ -10,7 +10,7 @@ pub(crate) const PAGE_PICTURES: u16 = 2 << 14;
 
 const NO_CLIP: [u16; 4] = [0, 0, u16::MAX, u16::MAX];
 
-pub(crate) mod kind {
+mod kind {
     pub const SOLID: u16 = 0;
     pub const FILL: u16 = 1;
     pub const STROKE: u16 = 2;
@@ -48,14 +48,15 @@ pub(crate) const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_
 // | PICTURE         | -, -, opacity, invert                   | -, -, is mask, is tinted   | UV rect, all 0 for whole |
 // | GLYPH           | -, -, gray contrast, -                  | atlas x, y, is mask, -     | gamma ratios             |
 // | SHADOW          | box radius, inset, alpha, (1)           | `rect` in shadow, its size | (2), box in shadow       |
-// | COMPOSITE       | keeps alpha, radius, 1, `COMPOSITE_*`   | area the source covers     | (3)                      |
+// | COMPOSITE       | keeps alpha, radius, 1, `COMPOSITE_*`   | area the source covers (3) | (3)                      |
 // | BOX_BLUR        | axis x, y, radius, -                    | -                          | -                        |
 // | KERNEL_BLUR (4) | step x, y, center weight, -             | pairs 1 and 2              | pairs 3 and 4            |
 // | DOWNSAMPLE      | -                                       | grid start x, y, -, -      | source area              |
 //
 // 1. Box width minus shadow width, which is the same for the height.
 // 2. The size of the blurred mask, or 0 and the corner radius of a shadow drawn without one.
-// 3. Grid x, y, -, 1 for a source a quarter the size; the rounded box for `COMPOSITE_RESTORE_CORNERS`.
+// 3. Grid x, y, -, 1 for a source a quarter the size, which leaves `p1` unused; the rounded box for
+//    `COMPOSITE_RESTORE_CORNERS`.
 // 4. A pair is an offset and its weight. `color` holds pairs 5 and 6.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,6 +90,16 @@ impl Instance {
 
     fn from_rect(rect: Rect, rgb: u32, kind: u16) -> Self {
         Self::base(rect_f32(rect), rgba(rgb, 1.0), kind)
+    }
+
+    pub fn localize(&mut self, origin: Rect) {
+        let (x, y) = (origin.x as f32, origin.y as f32);
+        self.rect[0] -= x;
+        self.rect[1] -= y;
+        if matches!(self.kind, kind::RADIAL_TWO_STOP | kind::RADIAL_SEGMENT) {
+            self.p1[0] -= x;
+            self.p1[1] -= y;
+        }
     }
 
     pub fn solid(rect: Rect, rgb: u32, alpha: f32) -> Self {
@@ -176,9 +187,8 @@ impl Instance {
         item
     }
 
-    pub fn glyph(visible: Rect, rgb: u32, page: u16, src_origin: [i32; 2], is_mask: bool, params: LcdParams) -> Self {
+    pub fn glyph(visible: Rect, rgb: u32, src_origin: [i32; 2], is_mask: bool, params: LcdParams) -> Self {
         let mut item = Self::from_rect(visible, rgb, kind::GLYPH);
-        item.page = page;
         item.p0[2] = params.gray_contrast;
         item.p1 = [src_origin[0] as f32, src_origin[1] as f32, flag(is_mask), 0.0];
         item.p2 = params.gamma_ratios;
@@ -201,6 +211,17 @@ impl Instance {
         item
     }
 
+    pub fn with_mask(mut self, size: (u32, u32)) -> Self {
+        self.p2[0] = size.0 as f32;
+        self.p2[1] = size.1 as f32;
+        self
+    }
+
+    pub fn without_mask(mut self, shape_radius: i32) -> Self {
+        self.p2[1] = shape_radius as f32;
+        self
+    }
+
     pub fn composite_backdrop(rect: Rect, radius: i32, area: Rect, over_layer: bool) -> Self {
         let mut item = Self::from_rect(rect, 0xffffff, kind::COMPOSITE);
         item.p0 = [0.0, radius.max(0) as f32, 1.0, if over_layer { COMPOSITE_OVER } else { COMPOSITE_UNDERLAY }];
@@ -208,10 +229,9 @@ impl Instance {
         item
     }
 
-    pub fn composite_scaled_backdrop(rect: Rect, radius: i32, roi: Rect, grid_offset: [f32; 2]) -> Self {
+    pub fn composite_scaled_backdrop(rect: Rect, radius: i32, grid_offset: [f32; 2]) -> Self {
         let mut item = Self::from_rect(rect, 0xffffff, kind::COMPOSITE);
         item.p0 = [0.0, radius.max(0) as f32, 1.0, COMPOSITE_OVER];
-        item.p1 = rect_f32(roi);
         item.p2 = [grid_offset[0], grid_offset[1], 0.0, 1.0];
         item
     }

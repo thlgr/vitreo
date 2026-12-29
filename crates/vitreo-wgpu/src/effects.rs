@@ -1,5 +1,5 @@
 use super::cache::ShadowKey;
-use super::draw::{draw_effect, draw_effect_replace, Draw, DrawCtx, EffectPass, MAX_EFFECT_PIXELS};
+use super::draw::{draw_effect, draw_effect_replace, Draw, DrawCtx, EffectPass, TextureStorage, MAX_EFFECT_PIXELS};
 use super::shader::{Instance, Sampling, Shader, Texture};
 use vitreo_core::render::support::{
     blur_support, choose_blur, joined_boxes, render_color, shadow_shape, target_local, BlurPath,
@@ -67,7 +67,6 @@ impl Draw {
         Ok(())
     }
 
-    // Half-resolution blur aligned to the box's corner so partial repaints match full repaints.
     fn backdrop_half(&mut self, ctx: &mut DrawCtx<'_>, rect: Rect, roi: Rect, radius: i32, boxes: &[i32]) -> Status {
         let half = ((roi.w as u32).div_ceil(2), (roi.h as u32).div_ceil(2));
         let full = (half.0 * 2, half.1 * 2);
@@ -147,7 +146,7 @@ impl Draw {
         self.blur_radii(ctx, a, b, &radii);
         let origin = self.origin();
         let grid_offset = [grid_x as f32 - origin.x as f32 / 4.0, grid_y as f32 - origin.y as f32 / 4.0];
-        let item = Instance::composite_scaled_backdrop(target_local(rect, origin), radius, roi, grid_offset);
+        let item = Instance::composite_scaled_backdrop(target_local(rect, origin), radius, grid_offset);
         let effect = EffectPass {
             shader: Shader::CompositeOver,
             source: self.surfaces.get(a),
@@ -179,10 +178,9 @@ impl Draw {
         if roi.w <= 0 || roi.h <= 0 {
             return Ok(());
         }
-        let mut item = Instance::shadow(rgb, alpha, bounds, roi, rect, radius, inset);
+        let item = Instance::shadow(rgb, alpha, bounds, roi, rect, radius, inset);
         if support == 0 || empty {
-            item.p2[1] = shape_radius as f32;
-            self.push_instance(ctx, item);
+            self.push_instance(ctx, item.without_mask(shape_radius));
             return Ok(());
         }
         // After three box passes, the middle row and column are constant and can be nine-sliced.
@@ -194,10 +192,9 @@ impl Draw {
         }
         let size = (width as u32, height as u32);
         let key = ShadowKey { width: size.0, height: size.1, blur, shape_radius };
-        item.p2[0] = size.0 as f32;
-        item.p2[1] = size.1 as f32;
+        let item = item.with_mask(size);
         if let Some(mask) = self.shadows.get(key) {
-            self.queue_shadow(ctx, item, &mask);
+            self.queue_shadow(ctx, item, mask);
             return Ok(());
         }
         self.render_and_queue_shadow(ctx, item, key, size, support)
@@ -224,13 +221,14 @@ impl Draw {
                 self.unbind_texture(ctx, evicted.serial);
             }
             let texture = self.surfaces.remove(blurred);
-            self.queue_shadow(ctx, item, &texture);
+            self.queue_shadow(ctx, item, texture.clone());
             self.shadows.insert(key, texture, bytes);
         } else {
             let texture = self.surfaces.get(blurred).clone();
-            self.queue_shadow(ctx, item, &texture);
+            let serial = texture.serial;
+            self.queue_shadow(ctx, item, texture);
             // Uncached mask returns to the pool immediately, so flush before another effect overwrites it.
-            self.unbind_texture(ctx, texture.serial);
+            self.unbind_texture(ctx, serial);
         }
         for index in [mask, a, b] {
             self.surfaces.release(index);
@@ -238,10 +236,8 @@ impl Draw {
         Ok(())
     }
 
-    fn queue_shadow(&mut self, ctx: &mut DrawCtx<'_>, mut item: Instance, mask: &Texture) {
-        self.set_filter(ctx, Filter::Linear);
-        item.page = self.bind_loose_slot(ctx, mask);
-        self.push_instance(ctx, item);
+    fn queue_shadow(&mut self, ctx: &mut DrawCtx<'_>, item: Instance, mask: Texture) {
+        self.push_textured(ctx, item, &TextureStorage::Loose(mask), Some(Filter::Linear));
     }
 
     fn blur_three_passes(&self, ctx: &mut DrawCtx<'_>, source: usize, a: usize, b: usize, radius: i32) -> usize {

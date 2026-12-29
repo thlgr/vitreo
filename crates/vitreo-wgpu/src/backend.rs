@@ -378,6 +378,7 @@ fn append_span<T: Copy>(all: &mut Vec<T>, more: &[T]) -> Span {
 }
 
 fn encode_pass(pass: &Pass<'_>, batch: &mut Batch) -> Status {
+    debug_assert!(batch.steps.is_empty(), "`lcd` belongs to the whole batch, so another pass would change it");
     let mut params = None;
     for draw in pass.draws {
         let op = match *draw {
@@ -569,6 +570,36 @@ mod tests {
         let pixels = backend.read().unwrap();
         assert_eq!((pixels[31], pixels[32]), (GREEN, RED));
         assert_eq!(backend.counted().unwrap().textures, 0, "the spare was not used");
+    }
+
+    #[test]
+    fn pictures_keep_their_textures_when_a_batch_is_cut() {
+        let Some(mut backend) = configured_backend() else { return };
+        wait_acquire(&mut backend).unwrap();
+        let shade = |slot: usize| [slot as u8 * 25, slot as u8 * 25, slot as u8 * 25, 255];
+        let ids: [Id; 10] = std::array::from_fn(|slot| {
+            let id = Id::from_parts(1, 1, slot as u64 + 1);
+            let format = backend.info.color_format;
+            assert_eq!(backend.create_sampled_with_data(id, [2, 2], format, 8, &shade(slot).repeat(4)), Ok(true));
+            id
+        });
+        // The first 2000 fill whole batches with 3 textures; the rest use more textures than one batch binds.
+        let slot = |pixel: usize| if pixel < 2000 { pixel % 3 } else { pixel % ids.len() };
+        let draws: Vec<_> = (0..64 * 48)
+            .map(|pixel| Draw::Image {
+                id: ids[slot(pixel)],
+                src: Pixels { x: 0, y: 0, w: 2, h: 2 },
+                dst: Area { x: (pixel % 64) as f32, y: (pixel / 64) as f32, w: 1.0, h: 1.0 },
+                filter: if pixel < 2000 || pixel % 5 < 3 { Filter::Linear } else { Filter::Nearest },
+                opacity: 1.0,
+                tint: None,
+                invert: 0.0,
+            })
+            .collect();
+        let load = Load::Clear(RED);
+        backend.submit(Pass { target: Target::Scene, origin: [0, 0], load, damage: &[WHOLE], draws: &draws }).unwrap();
+        let expected: Vec<_> = (0..64 * 48).map(|pixel| shade(slot(pixel))).collect();
+        assert!(backend.read().unwrap() == expected, "a picture was drawn with the texture of another");
     }
 
     #[test]
