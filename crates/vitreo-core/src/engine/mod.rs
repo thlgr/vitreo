@@ -25,10 +25,12 @@ pub use focus::{
     set_key_capture,
 };
 pub(crate) use focus::{
-    add_window_key, focus_key_of, focus_next, disabled_changed, ime_rect, key_up, leaf_with_key, modal_changed,
+    add_window_key, focus_key_of, focus_next, disabled_changed, key_up, leaf_with_key, modal_changed,
     name_focusable, note_focusable, repaint_inputs, set_tab_focus, stop_waiting_for_focus,
     WindowKey,
 };
+#[cfg(windows)]
+pub(crate) use focus::ime_rect;
 pub(crate) use layers::{stir_kept, stir_kept_at, stir_kept_twice};
 pub(crate) use paint::{defer_damage, flush_deferred_damage, repaint_all, repaint_rect, repaint_rects};
 pub use pointer::{

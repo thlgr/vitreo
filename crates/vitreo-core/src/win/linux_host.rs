@@ -97,6 +97,14 @@ const NET_WM_STATE_TOGGLE: c_long = 2;
 const NET_WM_MOVERESIZE_MOVE: c_long = 8;
 const SUBSTRUCTURE_MASK: c_long = (1 << 19) | (1 << 20);
 
+const LC_CTYPE: c_int = 0;
+const XIM_PREEDIT_NOTHING: c_ulong = 0x0008;
+const XIM_STATUS_NOTHING: c_ulong = 0x0400;
+const X_BUFFER_OVERFLOW: c_int = -1;
+const X_LOOKUP_CHARS: c_int = 2;
+const X_LOOKUP_KEYSYM: c_int = 3;
+const X_LOOKUP_BOTH: c_int = 4;
+
 const CW_BIT_GRAVITY: c_ulong = 1 << 4;
 const NORTH_WEST_GRAVITY: c_int = 1;
 
@@ -399,6 +407,26 @@ extern "C" {
     fn close_fd(fd: c_int) -> c_int;
     fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
     fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+    fn setlocale(category: c_int, locale: *const c_char) -> *const c_char;
+}
+
+struct Xim {
+    set_locale_modifiers: unsafe extern "C" fn(*const c_char) -> *mut c_char,
+    open_im: unsafe extern "C" fn(*mut Display, *mut c_void, *mut c_char, *mut c_char) -> *mut c_void,
+    close_im: unsafe extern "C" fn(*mut c_void) -> c_int,
+    create_ic: unsafe extern "C" fn(*mut c_void, ...) -> *mut c_void,
+    destroy_ic: unsafe extern "C" fn(*mut c_void),
+    set_ic_focus: unsafe extern "C" fn(*mut c_void),
+    unset_ic_focus: unsafe extern "C" fn(*mut c_void),
+    filter_event: unsafe extern "C" fn(*mut XEvent, XWindow) -> c_int,
+    utf8_lookup_string: unsafe extern "C" fn(
+        *mut c_void,
+        *mut XKeyEvent,
+        *mut c_char,
+        c_int,
+        *mut KeySym,
+        *mut c_int,
+    ) -> c_int,
 }
 
 struct X11 {
@@ -447,6 +475,7 @@ struct X11 {
     sync: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
     pending: unsafe extern "C" fn(*mut Display) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut XEvent) -> c_int,
+    peek_event: unsafe extern "C" fn(*mut Display, *mut XEvent) -> c_int,
     connection_number: unsafe extern "C" fn(*mut Display) -> c_int,
     lookup_string: unsafe extern "C" fn(
         *mut XKeyEvent,
@@ -455,6 +484,8 @@ struct X11 {
         *mut KeySym,
         *mut c_void,
     ) -> c_int,
+    set_detectable_auto_repeat: Option<unsafe extern "C" fn(*mut Display, c_int, *mut c_int) -> c_int>,
+    xim: Option<Xim>,
     create_font_cursor: unsafe extern "C" fn(*mut Display, c_uint) -> XCursor,
     define_cursor: unsafe extern "C" fn(*mut Display, XWindow, XCursor) -> c_int,
     free_cursor: unsafe extern "C" fn(*mut Display, XCursor) -> c_int,
@@ -555,8 +586,23 @@ fn x11() -> io::Result<&'static X11> {
                 sync: sym!("XSync"),
                 pending: sym!("XPending"),
                 next_event: sym!("XNextEvent"),
+                peek_event: sym!("XPeekEvent"),
                 connection_number: sym!("XConnectionNumber"),
                 lookup_string: sym!("XLookupString"),
+                set_detectable_auto_repeat: crate::dl::sym(handle, "XkbSetDetectableAutoRepeat").ok(),
+                xim: (|| {
+                    Some(Xim {
+                        set_locale_modifiers: crate::dl::sym(handle, "XSetLocaleModifiers").ok()?,
+                        open_im: crate::dl::sym(handle, "XOpenIM").ok()?,
+                        close_im: crate::dl::sym(handle, "XCloseIM").ok()?,
+                        create_ic: crate::dl::sym(handle, "XCreateIC").ok()?,
+                        destroy_ic: crate::dl::sym(handle, "XDestroyIC").ok()?,
+                        set_ic_focus: crate::dl::sym(handle, "XSetICFocus").ok()?,
+                        unset_ic_focus: crate::dl::sym(handle, "XUnsetICFocus").ok()?,
+                        filter_event: crate::dl::sym(handle, "XFilterEvent").ok()?,
+                        utf8_lookup_string: crate::dl::sym(handle, "Xutf8LookupString").ok()?,
+                    })
+                })(),
                 create_font_cursor: sym!("XCreateFontCursor"),
                 define_cursor: sym!("XDefineCursor"),
                 free_cursor: sym!("XFreeCursor"),
@@ -622,6 +668,29 @@ struct RepeaterEntry {
     run: Rc<dyn Fn()>,
 }
 
+#[derive(Default)]
+struct KeyHold([u64; 4]);
+
+impl KeyHold {
+    fn press(&mut self, keycode: c_uint) -> bool {
+        let Some(slot) = self.0.get_mut((keycode / 64) as usize) else { return false };
+        let bit = 1u64 << (keycode % 64);
+        let was = (*slot & bit) != 0;
+        *slot |= bit;
+        was
+    }
+
+    fn release(&mut self, keycode: c_uint) {
+        if let Some(slot) = self.0.get_mut((keycode / 64) as usize) {
+            *slot &= !(1u64 << (keycode % 64));
+        }
+    }
+
+    fn clear(&mut self) {
+        self.0 = [0; 4];
+    }
+}
+
 struct Win {
     debug_title: String,
     native: NativeWindow,
@@ -636,6 +705,8 @@ struct Win {
     root_x: i32,
     root_y: i32,
     last_time: c_ulong,
+    xic: *mut c_void,
+    held_keys: KeyHold,
 }
 
 #[derive(Default)]
@@ -658,7 +729,7 @@ const REPEATERS: Scoped<RefCell<crate::idhash::IdMap<usize, RepeaterEntry>>> = S
 
 use super::{
     clamp_window_size, validate_window, Build, ALT_DOWN, CLOSING, CTRL_DOWN, DEBUG, HAND, IBEAM,
-    LOOP_BUSY, PENDING_SIZE, QUEUE, RESIZE_CURSOR, RUNNING, SHIFT_DOWN, SUPER_DOWN, TREE,
+    KEY_REPEAT, LOOP_BUSY, PENDING_SIZE, QUEUE, RESIZE_CURSOR, RUNNING, SHIFT_DOWN, SUPER_DOWN, TREE,
 };
 
 thread_local! {
@@ -838,6 +909,11 @@ impl Drop for Live {
             if let Ok(lib) = x11() {
                 unsafe {
                     if let Some(win) = old {
+                        if !win.xic.is_null() {
+                            if let Some(xim) = &lib.xim {
+                                (xim.destroy_ic)(win.xic);
+                            }
+                        }
                         for (_, cur) in win.cursors {
                             (lib.free_cursor)(self.native.display, cur);
                         }
@@ -1028,6 +1104,7 @@ fn create_window(
     lib: &X11,
     display: *mut Display,
     drawing: *mut Display,
+    xim_handle: *mut c_void,
     screen: c_int,
     wm_delete: Atom,
     window: Window,
@@ -1139,6 +1216,25 @@ fn create_window(
         unsafe { (lib.sync)(display, 0) };
         let surface = NativeWindow { display: drawing, ..native };
         external::start(surface, w, h, factory, plugins.text, crate::engine::host_root_bg())?;
+        let xic = if !xim_handle.is_null() {
+            lib.xim.as_ref().map_or(std::ptr::null_mut(), |xim| unsafe {
+                const INPUT_STYLE: &[u8] = b"inputStyle\0";
+                const CLIENT_WINDOW: &[u8] = b"clientWindow\0";
+                const FOCUS_WINDOW: &[u8] = b"focusWindow\0";
+                (xim.create_ic)(
+                    xim_handle,
+                    INPUT_STYLE.as_ptr().cast::<c_char>(),
+                    XIM_PREEDIT_NOTHING | XIM_STATUS_NOTHING,
+                    CLIENT_WINDOW.as_ptr().cast::<c_char>(),
+                    xwin,
+                    FOCUS_WINDOW.as_ptr().cast::<c_char>(),
+                    xwin,
+                    std::ptr::null::<c_char>(),
+                )
+            })
+        } else {
+            std::ptr::null_mut()
+        };
         WIN.set(Some(Win {
             debug_title: String::new(),
             native,
@@ -1153,6 +1249,8 @@ fn create_window(
             root_x: 0,
             root_y: 0,
             last_time: 0,
+            xic,
+            held_keys: KeyHold::default(),
         }));
         follow_titlebar();
         DEBUG.set(std::env::args().any(|a| a == "--debug"));
@@ -1225,7 +1323,64 @@ fn sync_modifiers(state: c_uint) {
     SUPER_DOWN.set(state & MOD4_MASK != 0);
 }
 
-fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
+fn decode_latin1_or_keysym(bytes: &[u8], sym: KeySym) -> String {
+    if !bytes.is_empty() {
+        return bytes.iter().map(|&b| char::from(b)).collect();
+    }
+    if (0x0100_0000..=0x0110_FFFF).contains(&sym) {
+        if let Some(ch) = char::from_u32((sym - 0x0100_0000) as u32) {
+            return ch.to_string();
+        }
+    } else if (0x0020..=0x00FF).contains(&sym) {
+        if let Some(ch) = char::from_u32(sym as u32) {
+            return ch.to_string();
+        }
+    }
+    String::new()
+}
+
+unsafe fn lookup_key_press(lib: &X11, xic: *mut c_void, key: &mut XKeyEvent) -> (KeySym, String) {
+    if !xic.is_null() {
+        if let Some(xim) = &lib.xim {
+            let mut buf = vec![0u8; 32];
+            let mut sym: KeySym = 0;
+            let mut status: c_int = 0;
+            let mut n = (xim.utf8_lookup_string)(
+                xic,
+                key,
+                buf.as_mut_ptr().cast(),
+                buf.len() as c_int,
+                &mut sym,
+                &mut status,
+            );
+            if status == X_BUFFER_OVERFLOW && n > 0 {
+                buf.resize(n as usize, 0);
+                n = (xim.utf8_lookup_string)(
+                    xic,
+                    key,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as c_int,
+                    &mut sym,
+                    &mut status,
+                );
+            }
+            let out_sym = if status == X_LOOKUP_KEYSYM || status == X_LOOKUP_BOTH { sym } else { 0 };
+            let text = if n > 0 && (status == X_LOOKUP_CHARS || status == X_LOOKUP_BOTH) {
+                String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+            } else {
+                String::new()
+            };
+            return (out_sym, text);
+        }
+    }
+    let mut buf = [0u8; 32];
+    let mut sym: KeySym = 0;
+    let n = (lib.lookup_string)(key, buf.as_mut_ptr().cast(), buf.len() as c_int, &mut sym, std::ptr::null_mut());
+    let text = decode_latin1_or_keysym(&buf[..n.max(0) as usize], sym);
+    (sym, text)
+}
+
+fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat: bool, mut ev: XEvent) {
     let _busy = crate::stats::busy();
     let target = unsafe { ev.any.window };
     let Some(win_entry) = live.iter().find(|l| l.native.window == target) else {
@@ -1257,11 +1412,17 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
                     }
                 }
                 FOCUS_IN => {
-                    WIN.with(|slot| {
-                        if let Some(w) = slot.borrow_mut().as_mut() {
+                    let xic = WIN.with(|slot| {
+                        slot.borrow_mut().as_mut().map_or(std::ptr::null_mut(), |w| {
                             w.focused = true;
-                        }
+                            w.xic
+                        })
                     });
+                    if !xic.is_null() {
+                        if let Some(xim) = &lib.xim {
+                            (xim.set_ic_focus)(xic);
+                        }
+                    }
                     super::note_focused(true);
                 }
                 CONFIGURE_NOTIFY => {
@@ -1352,6 +1513,14 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
                             crate::engine::wheel(ev.button.x, ev.button.y, -120);
                             crate::engine::update_frame();
                         }
+                        6 => {
+                            crate::engine::wheel_x(ev.button.x, ev.button.y, -120);
+                            crate::engine::update_frame();
+                        }
+                        7 => {
+                            crate::engine::wheel_x(ev.button.x, ev.button.y, 120);
+                            crate::engine::update_frame();
+                        }
                         _ => {}
                     }
                 }
@@ -1372,20 +1541,15 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
                     }
                 }
                 KEY_PRESS => {
-                    WIN.with(|slot| {
-                        if let Some(w) = slot.borrow_mut().as_mut() {
+                    let (xic, repeat) = WIN.with(|slot| {
+                        slot.borrow_mut().as_mut().map_or((std::ptr::null_mut(), false), |w| {
                             w.last_time = ev.key.time;
-                        }
+                            let repeat = w.held_keys.press(ev.key.keycode);
+                            (w.xic, repeat)
+                        })
                     });
-                    let mut buf = [0u8; 32];
-                    let mut sym: KeySym = 0;
-                    let n = (lib.lookup_string)(
-                        &mut ev.key,
-                        buf.as_mut_ptr().cast(),
-                        buf.len() as c_int,
-                        &mut sym,
-                        std::ptr::null_mut(),
-                    );
+                    KEY_REPEAT.set(repeat);
+                    let (sym, text) = lookup_key_press(lib, xic, &mut ev.key);
                     let ctrl = ev.key.state & CONTROL_MASK != 0 || sym == 0xFFE3 || sym == 0xFFE4;
                     let shift = ev.key.state & SHIFT_MASK != 0 || sym == 0xFFE1 || sym == 0xFFE2;
                     let alt = ev.key.state & MOD1_MASK != 0 || sym == 0xFFE9 || sym == 0xFFEA;
@@ -1399,12 +1563,10 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
                     if let Some(vk) = keysym_to_vk(sym) {
                         handled = crate::engine::key(vk, ctrl, shift);
                     }
-                    if !handled && !ctrl && !alt && !super_key && n > 0 {
-                        if let Ok(s) = std::str::from_utf8(&buf[..n as usize]) {
-                            for c in s.chars() {
-                                if !c.is_control() {
-                                    handled |= crate::engine::char_input(c);
-                                }
+                    if !handled && !ctrl && !alt && !super_key && !text.is_empty() {
+                        for c in text.chars() {
+                            if !c.is_control() {
+                                handled |= crate::engine::char_input(c);
                             }
                         }
                     }
@@ -1413,6 +1575,22 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
                     }
                 }
                 KEY_RELEASE => {
+                    // Without detectable auto-repeat, X11 sends a KeyRelease paired with a same-time KeyPress.
+                    if !detectable_repeat && (lib.pending)(display) > 0 {
+                        let mut next: XEvent = zeroed();
+                        (lib.peek_event)(display, &mut next);
+                        if next.kind == KEY_PRESS
+                            && next.key.keycode == ev.key.keycode
+                            && next.key.time == ev.key.time
+                        {
+                            return;
+                        }
+                    }
+                    WIN.with(|slot| {
+                        if let Some(w) = slot.borrow_mut().as_mut() {
+                            w.held_keys.release(ev.key.keycode);
+                        }
+                    });
                     let mut buf = [0u8; 4];
                     let mut sym: KeySym = 0;
                     let _ = (lib.lookup_string)(
@@ -1430,13 +1608,26 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
                         _ => {}
                     }
                     crate::win::note_modifiers();
+                    if let Some(vk) = keysym_to_vk(sym) {
+                        if crate::engine::key_up(vk) {
+                            crate::engine::update_frame();
+                        }
+                    }
                 }
                 FOCUS_OUT => {
-                    WIN.with(|slot| {
-                        if let Some(w) = slot.borrow_mut().as_mut() {
+                    let xic = WIN.with(|slot| {
+                        slot.borrow_mut().as_mut().map_or(std::ptr::null_mut(), |w| {
                             w.focused = false;
-                        }
+                            w.held_keys.clear();
+                            w.xic
+                        })
                     });
+                    if !xic.is_null() {
+                        if let Some(xim) = &lib.xim {
+                            (xim.unset_ic_focus)(xic);
+                        }
+                    }
+                    KEY_REPEAT.set(false);
                     super::note_focused(false);
                     sync_modifiers(0);
                     crate::win::note_modifiers();
@@ -1612,8 +1803,28 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
     }
     WAKE_WRITE_FD.store(fds[1], Ordering::Release);
 
+    let mut detectable_repeat = false;
+    if let Some(set_repeat) = lib.set_detectable_auto_repeat {
+        let mut supported: c_int = 0;
+        unsafe {
+            set_repeat(display, 1, &mut supported);
+        }
+        detectable_repeat = supported != 0;
+    }
+    let xim_handle = lib.xim.as_ref().map_or(std::ptr::null_mut(), |xim| unsafe {
+        setlocale(LC_CTYPE, b"\0".as_ptr().cast());
+        (xim.set_locale_modifiers)(b"\0".as_ptr().cast());
+        let mut im = (xim.open_im)(display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        if im.is_null() {
+            (xim.set_locale_modifiers)(b"@im=none\0".as_ptr().cast());
+            im = (xim.open_im)(display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        }
+        im
+    });
+
     struct Guard {
         displays: [*mut Display; 2],
+        xim: *mut c_void,
         fds: [c_int; 2],
     }
     impl Drop for Guard {
@@ -1627,6 +1838,11 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
                 close_fd(self.fds[0]);
                 close_fd(self.fds[1]);
                 if let Ok(lib) = x11() {
+                    if !self.xim.is_null() {
+                        if let Some(xim) = &lib.xim {
+                            (xim.close_im)(self.xim);
+                        }
+                    }
                     for display in self.displays {
                         (lib.close_display)(display);
                     }
@@ -1636,7 +1852,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
     }
     RUNNING.set(true);
     QUIT_REQUESTED.set(false);
-    let _guard = Guard { displays: [drawing, display], fds };
+    let _guard = Guard { displays: [drawing, display], xim: xim_handle, fds };
     let _scheme = SchemeWatch::start();
 
     let screen = unsafe { (lib.default_screen)(display) };
@@ -1645,7 +1861,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
     ATOMS.set(intern_atoms(lib, display));
     let xfd = unsafe { (lib.connection_number)(display) };
 
-    let mut live = vec![create_window(lib, display, drawing, screen, wm_delete, window, build, plugins)?];
+    let mut live = vec![create_window(lib, display, drawing, xim_handle, screen, wm_delete, window, build, plugins)?];
 
     loop {
         if QUIT_REQUESTED.get() {
@@ -1653,7 +1869,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
         }
         let pending = QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()));
         for (w, b) in pending {
-            live.push(create_window(lib, display, drawing, screen, wm_delete, w, b, plugins)?);
+            live.push(create_window(lib, display, drawing, xim_handle, screen, wm_delete, w, b, plugins)?);
         }
 
         let now = Instant::now();
@@ -1697,7 +1913,15 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
         while unsafe { (lib.pending)(display) } > 0 {
             let mut ev: XEvent = unsafe { zeroed() };
             unsafe { (lib.next_event)(display, &mut ev) };
-            handle_event(lib, &mut live, wm_delete, ev);
+            if !xim_handle.is_null() {
+                if let Some(xim) = &lib.xim {
+                    if unsafe { (xim.filter_event)(&mut ev, 0) } != 0 {
+                        had_events = true;
+                        continue;
+                    }
+                }
+            }
+            handle_event(lib, &mut live, wm_delete, detectable_repeat, ev);
             had_events = true;
         }
         if had_events {
@@ -1878,7 +2102,7 @@ pub fn alt_down() -> bool {
 }
 
 pub fn key_repeat() -> bool {
-    false
+    KEY_REPEAT.get()
 }
 
 pub fn super_down() -> bool {
@@ -2322,7 +2546,10 @@ fn paint_titlebar(dark: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{aspect_ratio, key_char, keysym_to_vk, resize_edge, state_is_maximized, Atoms, KeySym};
+    use super::{
+        aspect_ratio, decode_latin1_or_keysym, key_char, keysym_to_vk, resize_edge, state_is_maximized,
+        Atoms, KeyHold, KeySym,
+    };
 
     #[test]
     fn keysym_mapping_covers_punctuation_navigation_and_function_keys() {
@@ -2394,6 +2621,29 @@ mod tests {
         assert!(!state_is_maximized(&[10], &atoms));
         assert!(!state_is_maximized(&[11], &atoms));
         assert!(state_is_maximized(&[99, 10, 11], &atoms));
+    }
+
+    #[test]
+    fn key_hold_detects_repeats_and_clears_on_release_or_focus_loss() {
+        let mut hold = KeyHold::default();
+        assert!(!hold.press(38));
+        assert!(hold.press(38));
+        assert!(!hold.press(200));
+        assert!(hold.press(200));
+        hold.release(38);
+        assert!(!hold.press(38));
+        hold.clear();
+        assert!(!hold.press(200));
+    }
+
+    #[test]
+    fn latin1_and_unicode_keysyms_decode_non_ascii_characters() {
+        assert_eq!(decode_latin1_or_keysym(b"a", b'a' as _), "a");
+        assert_eq!(decode_latin1_or_keysym(&[0xE9], 0x00E9), "é");
+        assert_eq!(decode_latin1_or_keysym(&[0xE7], 0x00E7), "ç");
+        assert_eq!(decode_latin1_or_keysym(&[], 0x0100_03B1), "α");
+        assert_eq!(decode_latin1_or_keysym(&[], 0x0100_20AC), "€");
+        assert_eq!(decode_latin1_or_keysym(&[], 0xFF0D), "");
     }
 }
 
