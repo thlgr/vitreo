@@ -2,7 +2,7 @@
 
 vitreo is a desktop UI library for Rust. You describe the interface using plain functions and signals, and the tree is built once at startup. When a signal changes, vitreo re-runs the closures that read it and repaints the parts of the window that were affected.
 
-The library is still in beta (0.1), so parts of the API may change. Right now it works on Windows and Linux, though some system integrations, such as screen readers and custom title bars, are not available on Linux yet.
+The library is still in beta (0.1), so parts of the API may change. Right now it works on Windows and Linux (X11).
 
 ```rust
 use vitreo::{button, column, label, signal, text, Element, Window};

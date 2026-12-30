@@ -197,15 +197,14 @@ These notes apply to both the default renderer and custom renderer backends.
 
 | API / Feature | Linux behavior |
 | --- | --- |
-| `minimize`, `toggle_maximize`, `begin_drag_move`, `set_dark_titlebar`, `set_text_scale`, `set_badge`, `beep`, `announce`, `allow_foreground`, `set_clipboard_image` | No-op. |
-| `maximized`, `is_maximized` | Always `false`. |
-| `WindowControl` | No-op. |
-| `.custom_titlebar`, `.companion` | Ignored. |
-| `bring_to_front` | Equivalent to `request_attention`. |
-| `clipboard_html` | Always `None`. |
-| Clipboard | Requires `wl-clipboard` or `xclip`. |
-| `FileDialog` | Requires `zenity` or `kdialog`. |
+| `allow_foreground` | No-op (X11 has no per-process foreground lock). |
+| `set_dark_titlebar` | Sets `_GTK_THEME_VARIANT` (`"dark"` / `"light"`); support depends on the window manager. |
+| `.custom_titlebar` | Removes OS decorations (`_MOTIF_WM_HINTS`) and provides edge resize drags via `_NET_WM_MOVERESIZE`. |
+| `.companion` | Sets always-on-top, skip-taskbar/pager, and `_NET_WM_USER_TIME = 0`, and exits when the last non-companion window closes. |
+| `set_badge` | Updates `_NET_WM_ICON` on open windows and emits `com.canonical.Unity.LauncherEntry.Update` over D-Bus. |
+| `beep` | Plays a tone via `pw-play`, `paplay`, or `aplay`, falling back to `XBell`. |
+| Clipboard | Uses native X11 `CLIPBOARD` selection (plain text, `text/html`, `image/png`, `text/uri-list`), with `wl-clipboard` / `xclip` fallback. |
+| `FileDialog` | Uses `org.freedesktop.portal.FileChooser` over D-Bus (`libdbus-1`), falling back to `zenity` or `kdialog`. |
 | `color_scheme` | Asks the desktop portal through `gdbus` and hears its changes. `GTK_THEME`, where set, goes first. `Light` without either. |
-| `month_day`, `short_date` | English locale, ISO format `2026-12-25`. |
-| `on_panic` | Never runs; panics abort/terminate normally. |
-| Screen readers | Not integrated. |
+| `month_day`, `short_date`, `hour12` | Uses the active POSIX `LC_TIME` locale (`strftime_l`). |
+| Screen readers & `announce` | Integrated via AT-SPI2 over D-Bus (`libdbus-1`) when `AT_SPI_BUS_ADDRESS` or `org.a11y.Status` is enabled. |

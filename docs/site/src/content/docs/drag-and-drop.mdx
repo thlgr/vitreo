@@ -130,7 +130,7 @@ If another application holds the clipboard lock at the moment of access, reads r
 
 ### Rich text, images, and files
 
-- **HTML + plain text**: `win::set_clipboard("Hello", Some("<b>Hello</b>"))` writes both plain text and an HTML fragment (on Linux, only the plain text is written). `win::clipboard_html()` reads HTML back, including the Windows clipboard header surrounding `<!--StartFragment-->` and `<!--EndFragment-->`.
+- **HTML + plain text**: `win::set_clipboard("Hello", Some("<b>Hello</b>"))` writes both plain text and an HTML fragment. `win::clipboard_html()` reads HTML back (including the Windows `CF_HTML` header on Windows, or `text/html` on Linux).
 - **Images**: `win::clipboard_image()` returns `Option<win::ClipboardImage>` containing `width`, `height`, and encoded `png` bytes. `win::set_clipboard_image(width, height, rgba)` writes raw RGBA bytes and panics if `rgba.len() != width * height * 4`.
 - **Files**: `win::clipboard_files()` returns a `Vec<PathBuf>` of files copied in the OS file manager.
 

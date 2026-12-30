@@ -113,5 +113,5 @@ Call `win::set_text_scale(1.5)` to scale the entire UI proportionally while lett
 Press <kbd>Ctrl</kbd>+<kbd>Windows</kbd>+<kbd>Enter</kbd> on Windows to start Narrator, then navigate your application using <kbd>Tab</kbd> alone to verify spoken roles, labels, and state transitions. Press the same shortcut to stop Narrator.
 
 :::note
-All accessibility APIs compile on Linux, but screen reader integration is not yet implemented on that platform.
+On Linux, vitreo connects to AT-SPI2 over D-Bus (`libdbus-1`) when a screen reader (such as Orca) or the accessibility bus is enabled, exposing the accessible tree, focus events, and `win::announce` live-region announcements.
 :::

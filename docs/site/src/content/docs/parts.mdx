@@ -51,7 +51,7 @@ Driver updates or sleep/wake cycles can invalidate all GPU resources. Because `v
 
 ## Platform support and Linux status
 
-On Linux, `vitreo::run` wires a complete set of defaults: X11 windowing and input from `vitreo-core`, Vulkan or OpenGL rendering through wgpu, FreeType and Fontconfig text, and image decoding. Some system integrations, such as screen readers and custom title bars, are not implemented yet; see [Linux platform notes](../window-reference/#linux-platform-notes).
+On Linux, `vitreo::run` wires a complete set of defaults: X11 windowing and input from `vitreo-core`, Vulkan or OpenGL rendering through wgpu, FreeType and Fontconfig text, image decoding, desktop portal file dialogs, and AT-SPI2 screen reader integration. See [Linux platform notes](../window-reference/#linux-platform-notes) for platform-specific details.
 
 Because the renderer is a standard plugin, a custom rendering backend can be implemented without modifying `vitreo-core`. Start with [Custom plugins](../own-plugins/).
 

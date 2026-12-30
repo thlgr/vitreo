@@ -73,12 +73,12 @@ Virtual key codes are `u32` constants in `vitreo::key` (see [Keys, cursors, and 
 | `.on_window_key(f)` | Any element. Runs `f(vk) -> bool` for window-wide shortcuts while visible and not behind a modal. Chain before `.visible`. |
 | `engine::set_key_capture(f)` | Window-wide `f(vk) -> bool` invoked before all other handlers (including modals). One per window. |
 | `engine::set_global_key(f)` | Window-wide `f(vk) -> bool` invoked after `.focusable` and `.on_window_key`, before a focused `input`. |
-| `engine::set_global_key_up(f)` | Window-wide `f(vk) -> bool` invoked on key release (Windows only). |
+| `engine::set_global_key_up(f)` | Window-wide `f(vk) -> bool` invoked on key release. |
 | `engine::set_global_char(f)` | Window-wide `f(char) -> bool` invoked for typed characters when no `input` is focused. |
 | `engine::set_ime_rect(f)` | Custom IME candidate box callback `Fn() -> Option<Rect>` (Windows only). |
 | `win::modifiers()` | `Signal<win::Modifiers>` (`ctrl`, `shift`, `alt`, `meta`). |
 | `win::ctrl_down()` / `shift_down()` / `alt_down()` / `super_down()` | Snapshot `bool` modifier queries for use inside handlers. |
-| `win::key_repeat()` | Returns `true` inside a key handler when the key press is an auto-repeat (Windows only). |
+| `win::key_repeat()` | Returns `true` inside a key handler when the key press is an auto-repeat. |
 | `win::key_char(vk, shift)` | Returns `Option<char>` produced by `vk` under the current keyboard layout (US layout on Linux). |
 
 ## Headless testing helpers

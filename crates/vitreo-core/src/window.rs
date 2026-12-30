@@ -52,7 +52,7 @@ impl WindowControl {
     }
 
     /// Keeps the content's width to its height at `aspect` while the window is resized, and
-    /// gives it that shape now with about the area it has. Windows only.
+    /// gives it that shape now with about the area it has.
     pub fn set_aspect(&self, aspect: f32) {
         if aspect.is_finite() && aspect > 0.0 && self.0.aspect.replace(Some(aspect)) != Some(aspect) {
             crate::win::fit_window(self.0.handle.get(), aspect);
@@ -129,7 +129,7 @@ impl Window {
 
     /// A small window beside the app's own: it stays over other windows, has no button in the
     /// taskbar, does not take the keyboard when it opens, and goes when the last ordinary
-    /// window does. Windows only; elsewhere it is an ordinary window.
+    /// window does.
     pub fn companion(mut self, enabled: bool) -> Self {
         self.companion = enabled;
         self

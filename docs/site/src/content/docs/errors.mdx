@@ -75,7 +75,6 @@ When `on_panic` catches a panic, the window stays open, repaints cleanly, and pa
 - **Initial `app` construction**: Panics while building the root window for the first time.
 - **Background threads**: Panics inside the worker closure of `win::spawn` (the completion closure simply never runs).
 - **Repeated failures**: The fourth consecutive panic without a clean frame painted in between.
-- **Linux**: `on_panic` is not active on Linux, though `guarded` works on both platforms.
 
 :::note
 Both `guarded` and `on_panic` rely on stack unwinding. Do not set `panic = "abort"` in `Cargo.toml` if you use either mechanism.
