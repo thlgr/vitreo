@@ -156,6 +156,10 @@ struct FcLib {
     pattern_create: unsafe extern "C" fn() -> *mut c_void,
     pattern_add_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
     pattern_add_integer: unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int,
+    pattern_add_charset: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void) -> c_int,
+    charset_create: unsafe extern "C" fn() -> *mut c_void,
+    charset_add_char: unsafe extern "C" fn(*mut c_void, u32) -> c_int,
+    charset_destroy: unsafe extern "C" fn(*mut c_void),
     config_substitute: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int,
     default_substitute: unsafe extern "C" fn(*mut c_void),
     font_match: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_int) -> *mut c_void,
@@ -203,6 +207,10 @@ fn fc() -> io::Result<&'static FcLib> {
                 pattern_create: sym(h, "FcPatternCreate")?,
                 pattern_add_string: sym(h, "FcPatternAddString")?,
                 pattern_add_integer: sym(h, "FcPatternAddInteger")?,
+                pattern_add_charset: sym(h, "FcPatternAddCharSet")?,
+                charset_create: sym(h, "FcCharSetCreate")?,
+                charset_add_char: sym(h, "FcCharSetAddChar")?,
+                charset_destroy: sym(h, "FcCharSetDestroy")?,
                 config_substitute: sym(h, "FcConfigSubstitute")?,
                 default_substitute: sym(h, "FcDefaultSubstitute")?,
                 font_match: sym(h, "FcFontMatch")?,
@@ -328,6 +336,9 @@ struct FreeTypeEngine {
     fc_cfg: *mut c_void,
     faces: Vec<LoadedFace>,
     by_spec: HashMap<FaceSpec, usize>,
+    by_path: HashMap<String, usize>,
+    fallbacks: HashMap<(FaceSpec, char), Option<usize>>,
+    scale: f32,
 }
 
 impl Drop for FreeTypeEngine {
@@ -374,12 +385,13 @@ fn fc_weight(weight: i32) -> c_int {
     }
 }
 
-fn resolve_font_path(cfg: *mut c_void, family: &str, weight: i32, italic: bool) -> Option<String> {
+fn resolve_font_path(cfg: *mut c_void, family: &str, weight: i32, italic: bool, ch: Option<char>) -> Option<String> {
     let fclib = fc().ok()?;
     let fam_c = CString::new(family).ok()?;
     let k_family = CString::new("family").unwrap();
     let k_weight = CString::new("weight").unwrap();
     let k_slant = CString::new("slant").unwrap();
+    let k_charset = CString::new("charset").unwrap();
     let k_file = CString::new("file").unwrap();
     unsafe {
         let pat = (fclib.pattern_create)();
@@ -389,6 +401,14 @@ fn resolve_font_path(cfg: *mut c_void, family: &str, weight: i32, italic: bool) 
         (fclib.pattern_add_string)(pat, k_family.as_ptr(), fam_c.as_ptr());
         (fclib.pattern_add_integer)(pat, k_weight.as_ptr(), fc_weight(weight));
         (fclib.pattern_add_integer)(pat, k_slant.as_ptr(), if italic { 100 } else { 0 });
+        if let Some(ch) = ch {
+            let cs = (fclib.charset_create)();
+            if !cs.is_null() {
+                (fclib.charset_add_char)(cs, ch as u32);
+                (fclib.pattern_add_charset)(pat, k_charset.as_ptr(), cs);
+                (fclib.charset_destroy)(cs);
+            }
+        }
         (fclib.config_substitute)(cfg, pat, FC_MATCH_PATTERN);
         (fclib.default_substitute)(pat);
         let mut res: c_int = 0;
@@ -423,10 +443,17 @@ impl FreeTypeEngine {
             fc_cfg,
             faces: Vec::new(),
             by_spec: HashMap::new(),
+            by_path: HashMap::new(),
+            fallbacks: HashMap::new(),
+            scale: 1.0,
         })
     }
 
-    fn face_for(&mut self, style: Style) -> Option<usize> {
+    fn scaled_size(&self, size: i32) -> u32 {
+        ((size.max(1) as f32) * self.scale).round().max(1.0) as u32
+    }
+
+    fn spec_of(style: Style) -> FaceSpec {
         let weight_bucket = if style.weight >= 700 {
             700
         } else if style.weight >= 600 {
@@ -434,18 +461,31 @@ impl FreeTypeEngine {
         } else {
             400
         };
-        let spec = FaceSpec {
-            face: style.face,
-            weight_bucket,
-            italic: style.italic,
-        };
+        FaceSpec { face: style.face, weight_bucket, italic: style.italic }
+    }
+
+    fn load_path_face(&mut self, path: String) -> Option<usize> {
+        if let Some(&idx) = self.by_path.get(&path) {
+            return Some(idx);
+        }
+        let lib = ft().ok()?;
+        let path_c = CString::new(path.as_str()).ok()?;
+        let mut raw: *mut FtFaceRec = std::ptr::null_mut();
+        if unsafe { (lib.new_face)(self.ft_lib, path_c.as_ptr(), 0, &mut raw) } != 0 || raw.is_null() {
+            return None;
+        }
+        let idx = self.faces.len();
+        self.faces.push(LoadedFace { id: idx as u32, raw, _owned_bytes: None, pixel_size: 0 });
+        self.by_path.insert(path, idx);
+        Some(idx)
+    }
+
+    fn face_for(&mut self, style: Style) -> Option<usize> {
+        let spec = Self::spec_of(style);
         if let Some(&idx) = self.by_spec.get(&spec) {
             return Some(idx);
         }
         let lib = ft().ok()?;
-        let mut raw: *mut FtFaceRec = std::ptr::null_mut();
-        let mut owned_bytes: Option<Vec<u8>> = None;
-
         let requested_family = family_for(style.face);
         let found = private_fonts()
             .lock()
@@ -455,6 +495,7 @@ impl FreeTypeEngine {
             .min_by_key(|f| (f.weight - style.weight).abs())
             .map(|f| f.bytes.clone());
         if let Some(bytes) = found {
+            let mut raw: *mut FtFaceRec = std::ptr::null_mut();
             let err = unsafe {
                 (lib.new_memory_face)(
                     self.ft_lib,
@@ -465,33 +506,44 @@ impl FreeTypeEngine {
                 )
             };
             if err == 0 && !raw.is_null() {
-                owned_bytes = Some(bytes);
-            } else {
-                raw = std::ptr::null_mut();
+                let idx = self.faces.len();
+                self.faces.push(LoadedFace {
+                    id: idx as u32,
+                    raw,
+                    _owned_bytes: Some(bytes),
+                    pixel_size: 0,
+                });
+                self.by_spec.insert(spec, idx);
+                return Some(idx);
             }
         }
 
-        if raw.is_null() {
-            let family = family_for(style.face);
-            let path = resolve_font_path(self.fc_cfg, family, style.weight, style.italic)
-                .or_else(|| resolve_font_path(self.fc_cfg, "sans-serif", 400, false))?;
-            let path_c = CString::new(path).ok()?;
-            if unsafe { (lib.new_face)(self.ft_lib, path_c.as_ptr(), 0, &mut raw) } != 0
-                || raw.is_null()
-            {
-                return None;
-            }
-        }
-
-        let idx = self.faces.len();
-        self.faces.push(LoadedFace {
-            id: idx as u32,
-            raw,
-            _owned_bytes: owned_bytes,
-            pixel_size: 0,
-        });
+        let family = family_for(style.face);
+        let path = resolve_font_path(self.fc_cfg, family, style.weight, style.italic, None)
+            .or_else(|| resolve_font_path(self.fc_cfg, "sans-serif", 400, false, None))?;
+        let idx = self.load_path_face(path)?;
         self.by_spec.insert(spec, idx);
         Some(idx)
+    }
+
+    fn fallback_for(&mut self, style: Style, ch: char) -> Option<(usize, u32)> {
+        let spec = Self::spec_of(style);
+        let key = (spec, ch);
+        let idx = if let Some(&cached) = self.fallbacks.get(&key) {
+            cached?
+        } else {
+            if self.fallbacks.len() >= 2048 {
+                self.fallbacks.clear();
+            }
+            let family = family_for(style.face);
+            let found = resolve_font_path(self.fc_cfg, family, style.weight, style.italic, Some(ch))
+                .and_then(|path| self.load_path_face(path));
+            self.fallbacks.insert(key, found);
+            found?
+        };
+        let lib = ft().ok()?;
+        let gid = unsafe { (lib.get_char_index)(self.faces[idx].raw, ch as c_ulong) };
+        (gid != 0).then_some((idx, gid))
     }
 
     fn set_size(&mut self, idx: usize, size_px: u32) -> bool {
@@ -539,26 +591,38 @@ fn unpack_key(key: GlyphKey) -> (usize, u32, u32) {
 
 impl FreeTypeEngine {
     fn shape(&mut self, text: &str, style: Style, mut out: Option<&mut Vec<GlyphOut>>) -> io::Result<(i32, i32)> {
-        let size_px = style.size.max(1) as u32;
+        let size_px = self.scaled_size(style.size);
         let Some(idx) = self.face_for(style) else {
-            return Ok((0, style.size.max(1)));
+            return Ok((0, size_px as i32));
         };
         if !self.set_size(idx, size_px) {
-            return Ok((0, style.size.max(1)));
+            return Ok((0, size_px as i32));
         }
-        let (asc, line_h) = self.line_metrics(idx, style.size.max(1));
+        let (asc, line_h) = self.line_metrics(idx, size_px as i32);
         let lib = ft()?;
-        let face = self.faces[idx].raw;
-        let face_id = self.faces[idx].id;
-        let spacing = (style.letter_spacing * 64.0).round() as i64;
+        let spacing = (style.letter_spacing * self.scale * 64.0).round() as i64;
         let mut pen_x: i64 = 0;
-        let mut prev_glyph: u32 = 0;
+        let mut prev: Option<(usize, u32)> = None;
         for ch in text.chars() {
-            let gid = unsafe { (lib.get_char_index)(face, ch as c_ulong) };
-            if prev_glyph != 0 && gid != 0 {
-                let mut kern = FtVector::default();
-                if unsafe { (lib.get_kerning)(face, prev_glyph, gid, FT_KERNING_DEFAULT, &mut kern) } == 0 {
-                    pen_x += kern.x as i64;
+            let primary_face = self.faces[idx].raw;
+            let mut use_idx = idx;
+            let mut gid = unsafe { (lib.get_char_index)(primary_face, ch as c_ulong) };
+            if gid == 0 && !ch.is_whitespace() {
+                if let Some((fb_idx, fb_gid)) = self.fallback_for(style, ch) {
+                    if self.set_size(fb_idx, size_px) {
+                        use_idx = fb_idx;
+                        gid = fb_gid;
+                    }
+                }
+            }
+            let face = self.faces[use_idx].raw;
+            let face_id = self.faces[use_idx].id;
+            if let Some((prev_idx, prev_gid)) = prev {
+                if prev_idx == use_idx && prev_gid != 0 && gid != 0 {
+                    let mut kern = FtVector::default();
+                    if unsafe { (lib.get_kerning)(face, prev_gid, gid, FT_KERNING_DEFAULT, &mut kern) } == 0 {
+                        pen_x += kern.x as i64;
+                    }
                 }
             }
             if unsafe { (lib.load_glyph)(face, gid, FT_LOAD_DEFAULT) } == 0 {
@@ -576,7 +640,7 @@ impl FreeTypeEngine {
                     pen_x += unsafe { (*slot).advance.x } as i64 + spacing;
                 }
             }
-            prev_glyph = gid;
+            prev = Some((use_idx, gid));
         }
         let width = ((pen_x + 32) >> 6).max(0) as i32;
         if let Some(glyphs) = out {
@@ -585,7 +649,7 @@ impl FreeTypeEngine {
                     x: 0,
                     y: (asc * 2 / 3).max(1),
                     w: width,
-                    h: (style.size / 14).max(1),
+                    h: (size_px as i32 / 14).max(1),
                 }));
             }
         }
@@ -594,13 +658,36 @@ impl FreeTypeEngine {
 }
 
 impl Engine for FreeTypeEngine {
-    // The scale is asked for on Windows only.
-    fn fonts_changed(&mut self, _scale: f32) {
+    fn fonts_changed(&mut self, scale: f32) {
+        self.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         self.by_spec.clear();
+        self.fallbacks.clear();
+    }
+
+    fn underline(&mut self, style: Style) -> Option<(i32, i32)> {
+        let size_px = self.scaled_size(style.size);
+        let idx = self.face_for(style)?;
+        if !self.set_size(idx, size_px) {
+            return None;
+        }
+        let (asc, _) = self.line_metrics(idx, size_px as i32);
+        let face = self.faces[idx].raw;
+        unsafe {
+            let size = (*face).size;
+            if size.is_null() || ((*face).underline_position == 0 && (*face).underline_thickness == 0) {
+                return None;
+            }
+            let y_scale = (*size).metrics.y_scale as i64;
+            let mul = |v: i16| ((((v as i64 * y_scale) >> 16) + 32) >> 6) as i32;
+            let thick = mul((*face).underline_thickness).max(1);
+            let pos = mul((*face).underline_position);
+            let top = (asc - pos - thick / 2).max(1);
+            Some((top, thick))
+        }
     }
 
     fn measure(&mut self, text: &str, style: Style) -> (i32, i32) {
-        self.shape(text, style, None).unwrap_or((0, style.size.max(1)))
+        self.shape(text, style, None).unwrap_or((0, self.scaled_size(style.size) as i32))
     }
 
     fn layout(&mut self, text: &str, style: Style, out: &mut Vec<GlyphOut>) -> io::Result<()> {
@@ -707,5 +794,29 @@ mod tests {
         assert!(mask.width > 0 && mask.height > 0);
         assert_eq!(mask.pixels.len(), (mask.width * mask.height) as usize);
         assert!(mask.pixels.iter().any(|&p| p != 0));
+    }
+
+    #[test]
+    fn scale_and_underline_metrics_follow_fonts_changed() {
+        let mut eng = engine().expect("FreeType + Fontconfig engine");
+        let style = Style {
+            face: Face::Ui,
+            size: 16,
+            weight: 400,
+            italic: false,
+            strike: false,
+            letter_spacing: 0.0,
+        };
+        let (w1, h1) = eng.measure("Hello vitreo", style);
+        let (u1_top, u1_thick) = eng.underline(style).expect("font reports underline metrics");
+        assert!(u1_top > 0 && u1_top <= h1 + 4, "underline top {u1_top} for height {h1}");
+        assert!(u1_thick >= 1);
+
+        eng.fonts_changed(2.0);
+        let (w2, h2) = eng.measure("Hello vitreo", style);
+        let (u2_top, u2_thick) = eng.underline(style).expect("scaled underline metrics");
+        assert!(w2 >= (w1 as f32 * 1.8) as i32 && w2 <= (w1 as f32 * 2.2) as i32, "w1={w1} w2={w2}");
+        assert!(h2 >= (h1 as f32 * 1.7) as i32, "h1={h1} h2={h2}");
+        assert!(u2_top > u1_top && u2_thick >= u1_thick);
     }
 }

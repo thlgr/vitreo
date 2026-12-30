@@ -13,7 +13,7 @@ static CHANGES: AtomicU32 = AtomicU32::new(0);
 static SCALE: AtomicU32 = AtomicU32::new(0);
 
 /// Asks for everything in the windows at `scale` times its size (`win::set_text_scale`).
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn set_scale(scale: f32) {
     let now = self::scale();
     let next = if scale.is_finite() { scale.clamp(0.5, 3.0) } else { now };

@@ -870,7 +870,7 @@ impl Live {
                 crate::fault::settled();
                 return Ok(true);
             }
-            if let Some((w, h)) = PENDING_SIZE.take().filter(|&dims| dims != size()) {
+            if let Some((w, h)) = PENDING_SIZE.take().filter(|&dims| dims != native_size()) {
                 let bg = crate::engine::host_root_bg();
                 set_background(x11()?, self.native, bg);
                 // X11 tells no end of a drag, so no resize is a live one, whose spare room would stay.
@@ -1253,6 +1253,7 @@ fn create_window(
             held_keys: KeyHold::default(),
         }));
         follow_titlebar();
+        crate::engine::take_fonts();
         DEBUG.set(std::env::args().any(|a| a == "--debug"));
         let root_el = crate::popup::wrap_root(build());
         TREE.set(Some(root_el));
@@ -1438,7 +1439,7 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                 }
                 MAP_NOTIFY => {
                     if HIDDEN.replace(false) {
-                        let (w, h) = size();
+                        let (w, h) = native_size();
                         external::expose(Rect { x: 0, y: 0, w, h });
                     }
                 }
@@ -1460,7 +1461,8 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                             (w.w, w.h)
                         })
                     });
-                    crate::engine::move_mouse(ev.motion.x, ev.motion.y);
+                    let (lx, ly) = layout_point(ev.motion.x, ev.motion.y);
+                    crate::engine::move_mouse(lx, ly);
                     if ev.motion.state & BUTTON1_MASK == 0 && is_frameless_resizable() {
                         if let Some((_, cursor)) = resize_edge(ev.motion.x, ev.motion.y, win_w, win_h) {
                             crate::win::set_resize_cursor(cursor);
@@ -1481,6 +1483,7 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                             (w.w, w.h)
                         })
                     });
+                    let (lx, ly) = layout_point(ev.button.x, ev.button.y);
                     match ev.button.button {
                         1 => {
                             if is_frameless_resizable() {
@@ -1489,7 +1492,7 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                                     return;
                                 }
                             }
-                            crate::engine::click(ev.button.x, ev.button.y);
+                            crate::engine::click(lx, ly);
                             crate::engine::update_frame();
                         }
                         2 | 8 | 9 => {
@@ -1498,35 +1501,36 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                                 8 => crate::element::AuxButton::Back,
                                 _ => crate::element::AuxButton::Forward,
                             };
-                            crate::engine::aux_down(button, ev.button.x, ev.button.y);
+                            crate::engine::aux_down(button, lx, ly);
                             crate::engine::update_frame();
                         }
                         3 => {
-                            crate::engine::context_menu(ev.button.x, ev.button.y);
+                            crate::engine::context_menu(lx, ly);
                             crate::engine::update_frame();
                         }
                         4 => {
-                            crate::engine::wheel(ev.button.x, ev.button.y, 120);
+                            crate::engine::wheel(lx, ly, 120);
                             crate::engine::update_frame();
                         }
                         5 => {
-                            crate::engine::wheel(ev.button.x, ev.button.y, -120);
+                            crate::engine::wheel(lx, ly, -120);
                             crate::engine::update_frame();
                         }
                         6 => {
-                            crate::engine::wheel_x(ev.button.x, ev.button.y, -120);
+                            crate::engine::wheel_x(lx, ly, -120);
                             crate::engine::update_frame();
                         }
                         7 => {
-                            crate::engine::wheel_x(ev.button.x, ev.button.y, 120);
+                            crate::engine::wheel_x(lx, ly, 120);
                             crate::engine::update_frame();
                         }
                         _ => {}
                     }
                 }
                 BUTTON_RELEASE => {
+                    let (lx, ly) = layout_point(ev.button.x, ev.button.y);
                     if ev.button.button == 1 {
-                        crate::engine::release(ev.button.x, ev.button.y);
+                        crate::engine::release(lx, ly);
                         crate::engine::update_frame();
                     }
                     let aux = match ev.button.button {
@@ -1536,7 +1540,7 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                         _ => None,
                     };
                     if let Some(button) = aux {
-                        crate::engine::aux_up(button, ev.button.x, ev.button.y);
+                        crate::engine::aux_up(button, lx, ly);
                         crate::engine::update_frame();
                     }
                 }
@@ -1716,12 +1720,13 @@ unsafe fn xdnd_message(lib: &X11, display: *mut Display, xwin: XWindow, atoms: &
         let (mut x, mut y, mut child) = (0, 0, 0);
         let root = (lib.root_window)(display, (lib.default_screen)(display));
         (lib.translate_coordinates)(display, root, xwin, rx, ry, &mut x, &mut y, &mut child);
+        let (lx, ly) = layout_point(x, y);
         set_xdnd(|d| {
             d.source = source;
-            d.x = x;
-            d.y = y;
+            d.x = lx;
+            d.y = ly;
         });
-        let accept = crate::dnd::file_drag(x, y);
+        let accept = crate::dnd::file_drag(lx, ly);
         crate::engine::update_frame();
         let action = if accept { atoms.action_copy as c_long } else { 0 };
         send_client(lib, display, source, source, atoms.status, [xwin as c_long, accept as c_long | 2, 0, 0, action], 0);
@@ -2013,11 +2018,17 @@ pub fn handle() -> isize {
     }
 }
 
-pub fn size() -> (i32, i32) {
+fn native_size() -> (i32, i32) {
     WIN.with(|slot| {
         let state = slot.borrow();
         state.as_ref().map_or((0, 0), |win| (win.w, win.h))
     })
+}
+
+pub fn size() -> (i32, i32) {
+    let (w, h) = native_size();
+    let Rect { w, h, .. } = to_layout(Rect { x: 0, y: 0, w, h });
+    (w, h)
 }
 
 pub(crate) fn wheel_pixels(delta: i32, _height: i32) -> f64 {
@@ -2647,15 +2658,29 @@ mod tests {
     }
 }
 
-/// Windows are always drawn as laid out on Linux yet.
-pub fn set_text_scale(_scale: f32) {}
+/// Scales window rendering by `scale` while keeping layout coordinates unchanged.
+pub fn set_text_scale(scale: f32) {
+    crate::text::set_scale(scale);
+}
 
 pub fn screen_px(len: i32) -> i32 {
-    len
+    ((len as f32 * crate::engine::scale()).round() as i32).max(len.min(1))
 }
 
 pub(crate) fn to_layout(r: Rect) -> Rect {
-    r
+    let scale = crate::engine::scale();
+    if scale == 1.0 {
+        return r;
+    }
+    let from = |v: i32| (v as f32 / scale).floor() as i32;
+    let to = |v: i32| (v as f32 / scale).ceil() as i32;
+    let (x, y) = (from(r.x), from(r.y));
+    Rect { x, y, w: to(r.x + r.w) - x, h: to(r.y + r.h) - y }
+}
+
+fn layout_point(x: i32, y: i32) -> (i32, i32) {
+    let scale = crate::engine::scale();
+    ((x as f32 / scale).floor() as i32, (y as f32 / scale).floor() as i32)
 }
 
 pub(crate) fn tell_focus() {}
