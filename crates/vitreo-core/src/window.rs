@@ -60,7 +60,7 @@ impl WindowControl {
     }
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) fn same_area(now: [u32; 2], aspect: f32, min: [u32; 2]) -> [u32; 2] {
     let width = (now[0].max(1) as f32 * now[1].max(1) as f32 * aspect).sqrt();
     let height = width / aspect;

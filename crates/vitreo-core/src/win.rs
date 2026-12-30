@@ -335,7 +335,7 @@ fn note_focused(focused: bool) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn note_maximized() {
     if let Some(s) = MAXIMIZED.get() {
         s.set(is_maximized());

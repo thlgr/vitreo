@@ -61,8 +61,10 @@ const MOTION_NOTIFY: c_int = 6;
 const LEAVE_NOTIFY: c_int = 8;
 const FOCUS_IN: c_int = 9;
 const FOCUS_OUT: c_int = 10;
+const PROPERTY_NOTIFY: c_int = 28;
 const SELECTION_NOTIFY: c_int = 31;
 const XA_ATOM: Atom = 4;
+const XA_CARDINAL: Atom = 6;
 const XDND_VERSION: c_long = 5;
 const EXPOSE: c_int = 12;
 const UNMAP_NOTIFY: c_int = 18;
@@ -78,15 +80,22 @@ const EVENT_MASK: c_long = (1 << 0)
     | (1 << 6)
     | (1 << 15)
     | (1 << 17)
-    | (1 << 21);
+    | (1 << 21)
+    | (1 << 22);
 
 const SHIFT_MASK: c_uint = 1 << 0;
 const CONTROL_MASK: c_uint = 1 << 2;
 const MOD1_MASK: c_uint = 1 << 3;
 const MOD4_MASK: c_uint = 1 << 6;
+const BUTTON1_MASK: c_uint = 1 << 8;
 
 const P_MIN_SIZE: c_long = 1 << 4;
 const P_MAX_SIZE: c_long = 1 << 5;
+const P_ASPECT: c_long = 1 << 7;
+
+const NET_WM_STATE_TOGGLE: c_long = 2;
+const NET_WM_MOVERESIZE_MOVE: c_long = 8;
+const SUBSTRUCTURE_MASK: c_long = (1 << 19) | (1 << 20);
 
 const CW_BIT_GRAVITY: c_ulong = 1 << 4;
 const NORTH_WEST_GRAVITY: c_int = 1;
@@ -117,9 +126,23 @@ union XEvent {
     motion: XMotionEvent,
     expose: XExposeEvent,
     configure: XConfigureEvent,
+    property: XPropertyEvent,
     client: XClientMessageEvent,
     selection: XSelectionEvent,
     pad: [c_long; 24],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct XPropertyEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: XWindow,
+    atom: Atom,
+    time: c_ulong,
+    state: c_int,
 }
 
 #[repr(C)]
@@ -152,6 +175,17 @@ struct Atoms {
     property: Atom,
     wm_state: Atom,
     attention: Atom,
+    max_vert: Atom,
+    max_horz: Atom,
+    above: Atom,
+    skip_taskbar: Atom,
+    skip_pager: Atom,
+    active_window: Atom,
+    moveresize: Atom,
+    net_wm_name: Atom,
+    utf8_string: Atom,
+    gtk_theme_variant: Atom,
+    user_time: Atom,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -389,6 +423,10 @@ struct X11 {
     destroy_window: unsafe extern "C" fn(*mut Display, XWindow) -> c_int,
     select_input: unsafe extern "C" fn(*mut Display, XWindow, c_long) -> c_int,
     map_window: unsafe extern "C" fn(*mut Display, XWindow) -> c_int,
+    map_raised: unsafe extern "C" fn(*mut Display, XWindow) -> c_int,
+    iconify_window: unsafe extern "C" fn(*mut Display, XWindow, c_int) -> c_int,
+    resize_window: unsafe extern "C" fn(*mut Display, XWindow, c_uint, c_uint) -> c_int,
+    ungrab_pointer: unsafe extern "C" fn(*mut Display, c_ulong) -> c_int,
     store_name: unsafe extern "C" fn(*mut Display, XWindow, *const c_char) -> c_int,
     intern_atom: unsafe extern "C" fn(*mut Display, *const c_char, c_int) -> Atom,
     set_wm_protocols: unsafe extern "C" fn(*mut Display, XWindow, *mut Atom, c_int) -> c_int,
@@ -448,6 +486,17 @@ struct X11 {
     ) -> c_int,
     get_input_focus: unsafe extern "C" fn(*mut Display, *mut XWindow, *mut c_int) -> c_int,
     set_input_focus: unsafe extern "C" fn(*mut Display, XWindow, c_int, c_ulong) -> c_int,
+    query_pointer: unsafe extern "C" fn(
+        *mut Display,
+        XWindow,
+        *mut XWindow,
+        *mut XWindow,
+        *mut c_int,
+        *mut c_int,
+        *mut c_int,
+        *mut c_int,
+        *mut c_uint,
+    ) -> c_int,
 }
 
 unsafe impl Send for X11 {}
@@ -491,6 +540,10 @@ fn x11() -> io::Result<&'static X11> {
                 destroy_window: sym!("XDestroyWindow"),
                 select_input: sym!("XSelectInput"),
                 map_window: sym!("XMapWindow"),
+                map_raised: sym!("XMapRaised"),
+                iconify_window: sym!("XIconifyWindow"),
+                resize_window: sym!("XResizeWindow"),
+                ungrab_pointer: sym!("XUngrabPointer"),
                 store_name: sym!("XStoreName"),
                 intern_atom: sym!("XInternAtom"),
                 set_wm_protocols: sym!("XSetWMProtocols"),
@@ -513,6 +566,7 @@ fn x11() -> io::Result<&'static X11> {
                 translate_coordinates: sym!("XTranslateCoordinates"),
                 get_input_focus: sym!("XGetInputFocus"),
                 set_input_focus: sym!("XSetInputFocus"),
+                query_pointer: sym!("XQueryPointer"),
             })
         })
         .as_ref()
@@ -578,18 +632,26 @@ struct Win {
     cursors: Vec<(c_uint, XCursor)>,
     xdnd: Xdnd,
     focused: bool,
+    maximized: bool,
+    root_x: i32,
+    root_y: i32,
+    last_time: c_ulong,
 }
 
 #[derive(Default)]
 pub(crate) struct WindowState {
     pub(super) common: super::HostCommon,
     win: RefCell<Option<Win>>,
+    options: RefCell<Option<Window>>,
+    own_titlebar: Cell<bool>,
     hidden: Cell<bool>,
     timers: RefCell<crate::idhash::IdMap<usize, TimerEntry>>,
     repeaters: RefCell<crate::idhash::IdMap<usize, RepeaterEntry>>,
 }
 
 const WIN: Scoped<RefCell<Option<Win>>> = Scoped::new(|window| &window.host.win);
+const OPTIONS: Scoped<RefCell<Option<Window>>> = Scoped::new(|window| &window.host.options);
+const OWN_TITLEBAR: Scoped<Cell<bool>> = Scoped::new(|window| &window.host.own_titlebar);
 const HIDDEN: Scoped<Cell<bool>> = Scoped::new(|window| &window.host.hidden);
 const TIMERS: Scoped<RefCell<crate::idhash::IdMap<usize, TimerEntry>>> = Scoped::new(|window| &window.host.timers);
 const REPEATERS: Scoped<RefCell<crate::idhash::IdMap<usize, RepeaterEntry>>> = Scoped::new(|window| &window.host.repeaters);
@@ -603,6 +665,7 @@ thread_local! {
     static QUIT_REQUESTED: Cell<bool> = const { Cell::new(false) };
     static CLIPBOARD_FALLBACK: RefCell<String> = const { RefCell::new(String::new()) };
     static ATOMS: Cell<Atoms> = Cell::new(Atoms::default());
+    static WINDOWS: RefCell<crate::idhash::IdMap<isize, Rc<State>>> = RefCell::new(crate::idhash::IdMap::default());
 }
 
 static WAKE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
@@ -647,6 +710,7 @@ pub(crate) fn close() {
 
 struct Live {
     native: NativeWindow,
+    companion: bool,
     state: Rc<State>,
     retrying: bool,
     next: Option<(Instant, Duration)>,
@@ -666,8 +730,10 @@ impl Live {
             for id in due_oneshots {
                 if let Some(entry) = TIMERS.with(|t| t.borrow_mut().remove(&id)) {
                     crate::stats::count(crate::stats::TIMERS);
-                    (entry.run)();
-                    crate::engine::update_frame();
+                    crate::fault::caught(|| {
+                        (entry.run)();
+                        crate::engine::update_frame();
+                    });
                 }
             }
             let due_reps: Vec<(usize, Rc<dyn Fn()>)> = REPEATERS.with(|r| {
@@ -683,8 +749,10 @@ impl Live {
             });
             for (_, f) in due_reps {
                 crate::stats::count(crate::stats::TIMERS);
-                f();
-                crate::engine::update_frame();
+                crate::fault::caught(|| {
+                    f();
+                    crate::engine::update_frame();
+                });
             }
             let mut next_due: Option<Instant> = None;
             TIMERS.with(|t| {
@@ -703,13 +771,15 @@ impl Live {
 
     fn frame(&mut self, woke: bool) -> io::Result<bool> {
         let _busy = crate::stats::busy();
-        enter(&self.state, || {
+        let state = self.state.clone();
+        enter(&state, || crate::fault::caught(|| {
             if CLOSING.get() {
                 return Ok(false);
             }
             LOOP_BUSY.set(true);
             if woke {
                 crate::engine::woke();
+                follow_titlebar();
             }
             let hidden = HIDDEN.get();
             if !hidden && crate::engine::animating() {
@@ -726,6 +796,7 @@ impl Live {
                 crate::engine::update_frame();
                 self.retrying = false;
                 LOOP_BUSY.set(false);
+                crate::fault::settled();
                 return Ok(true);
             }
             if let Some((w, h)) = PENDING_SIZE.take().filter(|&dims| dims != size()) {
@@ -750,13 +821,15 @@ impl Live {
             if self.next.is_none() && crate::engine::animating() {
                 self.next = Some(frame_clock(self.native));
             }
+            crate::fault::settled();
             Ok(true)
-        })
+        }).unwrap_or(Ok(true)))
     }
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
+        WINDOWS.with(|windows| windows.borrow_mut().remove(&(self.native.window as isize)));
         enter(&self.state, || {
             crate::widget::detach();
             TREE.take();
@@ -773,6 +846,12 @@ impl Drop for Live {
                     (lib.flush)(self.native.display);
                 }
             }
+            if let Some(control) = OPTIONS.take().and_then(|window| window.control) {
+                control.0.handle.set(0);
+                if let Some(told) = control.0.on_close.take() {
+                    crate::win::defer(told);
+                }
+            }
         });
     }
 }
@@ -780,6 +859,169 @@ impl Drop for Live {
 /// What the server fills new parts of the window with until a frame covers them.
 fn set_background(lib: &X11, native: NativeWindow, color: u32) {
     unsafe { (lib.set_window_background)(native.display, native.window, (color & 0xFF_FFFF) as c_ulong) };
+}
+
+fn aspect_ratio(aspect: f32) -> Option<(c_int, c_int)> {
+    if !aspect.is_finite() || aspect <= 0.0 {
+        return None;
+    }
+    const SCALE: f64 = 10_000.0;
+    let mut num = ((aspect as f64) * SCALE).round().clamp(1.0, i32::MAX as f64) as u64;
+    let mut den = SCALE as u64;
+    let (mut a, mut b) = (num, den);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    if a > 1 {
+        num /= a;
+        den /= a;
+    }
+    Some((num as c_int, den as c_int))
+}
+
+unsafe fn apply_size_hints(lib: &X11, display: *mut Display, xwin: XWindow, window: &Window, w: i32, h: i32, aspect: Option<f32>) {
+    let hints = (lib.alloc_size_hints)();
+    if hints.is_null() {
+        return;
+    }
+    if !window.resizable {
+        (*hints).flags = P_MIN_SIZE | P_MAX_SIZE;
+        (*hints).min_width = w;
+        (*hints).min_height = h;
+        (*hints).max_width = w;
+        (*hints).max_height = h;
+    } else {
+        if let Some(min) = window.min_size {
+            (*hints).flags |= P_MIN_SIZE;
+            (*hints).min_width = min[0] as i32;
+            (*hints).min_height = min[1] as i32;
+        }
+        if let Some(max) = window.max_size {
+            (*hints).flags |= P_MAX_SIZE;
+            (*hints).max_width = max[0] as i32;
+            (*hints).max_height = max[1] as i32;
+        }
+        if let Some((ax, ay)) = aspect.and_then(aspect_ratio) {
+            (*hints).flags |= P_ASPECT;
+            (*hints).min_aspect_x = ax;
+            (*hints).min_aspect_y = ay;
+            (*hints).max_aspect_x = ax;
+            (*hints).max_aspect_y = ay;
+        }
+    }
+    if (*hints).flags != 0 {
+        (lib.set_wm_normal_hints)(display, xwin, hints);
+    }
+    (lib.free)(hints.cast());
+}
+
+unsafe fn set_window_title(lib: &X11, display: *mut Display, xwin: XWindow, title: &str) {
+    if let Ok(cstr) = CString::new(title) {
+        (lib.store_name)(display, xwin, cstr.as_ptr());
+    }
+    let atoms = ATOMS.get();
+    if atoms.net_wm_name != 0 && atoms.utf8_string != 0 {
+        (lib.change_property)(
+            display,
+            xwin,
+            atoms.net_wm_name,
+            atoms.utf8_string,
+            8,
+            0,
+            title.as_ptr(),
+            title.len() as c_int,
+        );
+    }
+}
+
+fn resize_edge(x: i32, y: i32, w: i32, h: i32) -> Option<(c_long, crate::Cursor)> {
+    const EDGE: i32 = 6;
+    let horizontal = if x < EDGE { -1 } else if x >= w - EDGE { 1 } else { 0 };
+    let vertical = if y < EDGE { -1 } else if y >= h - EDGE { 1 } else { 0 };
+    match (horizontal, vertical) {
+        (-1, -1) => Some((0, crate::Cursor::NwseResize)),
+        (0, -1) => Some((1, crate::Cursor::NsResize)),
+        (1, -1) => Some((2, crate::Cursor::NeswResize)),
+        (1, 0) => Some((3, crate::Cursor::EwResize)),
+        (1, 1) => Some((4, crate::Cursor::NwseResize)),
+        (0, 1) => Some((5, crate::Cursor::NsResize)),
+        (-1, 1) => Some((6, crate::Cursor::NeswResize)),
+        (-1, 0) => Some((7, crate::Cursor::EwResize)),
+        _ => None,
+    }
+}
+
+fn is_frameless_resizable() -> bool {
+    !is_maximized()
+        && OPTIONS.with(|o| o.borrow().as_ref().is_some_and(|w| (!w.decorations || w.custom_titlebar) && w.resizable))
+}
+
+unsafe fn start_wm_moveresize(lib: &X11, display: *mut Display, screen: c_int, xwin: XWindow, root_x: i32, root_y: i32, direction: c_long) {
+    let atoms = ATOMS.get();
+    if atoms.moveresize == 0 {
+        return;
+    }
+    // Release X11's implicit ButtonPress pointer grab so the WM can take over the drag.
+    (lib.ungrab_pointer)(display, 0);
+    let root = (lib.root_window)(display, screen);
+    send_client(
+        lib,
+        display,
+        root,
+        xwin,
+        atoms.moveresize,
+        [root_x as c_long, root_y as c_long, direction, 1, 1],
+        SUBSTRUCTURE_MASK,
+    );
+}
+
+fn state_is_maximized(states: &[Atom], atoms: &Atoms) -> bool {
+    atoms.max_vert != 0
+        && atoms.max_horz != 0
+        && states.contains(&atoms.max_vert)
+        && states.contains(&atoms.max_horz)
+}
+
+unsafe fn sync_maximized(lib: &X11, display: *mut Display, xwin: XWindow, atoms: &Atoms) {
+    if atoms.wm_state == 0 {
+        return;
+    }
+    let (mut kind, mut format, mut items, mut after) = (0, 0, 0, 0);
+    let mut data: *mut u8 = std::ptr::null_mut();
+    let ok = (lib.get_window_property)(
+        display,
+        xwin,
+        atoms.wm_state,
+        0,
+        1024,
+        0,
+        XA_ATOM,
+        &mut kind,
+        &mut format,
+        &mut items,
+        &mut after,
+        &mut data,
+    );
+    let maximized = if ok == 0 && !data.is_null() {
+        let result = format == 32 && {
+            let slice = std::slice::from_raw_parts(data as *const Atom, items as usize);
+            state_is_maximized(slice, atoms)
+        };
+        (lib.free)(data.cast());
+        result
+    } else {
+        false
+    };
+    let changed = WIN.with(|slot| {
+        slot.borrow_mut().as_mut().is_some_and(|w| {
+            let prev = w.maximized;
+            w.maximized = maximized;
+            prev != maximized
+        })
+    });
+    if changed {
+        super::note_maximized();
+    }
 }
 
 fn create_window(
@@ -804,8 +1046,15 @@ fn create_window(
             return Err(io::Error::other("XCreateSimpleWindow failed"));
         }
         let native = NativeWindow { display, window: xwin, screen };
+        let companion = window.companion;
+        let control = window.control.clone();
+        let aspect = control.as_ref().and_then(|c| c.0.aspect.get());
         // From here on an error drops this, which takes the window down after its backend.
-        let live = Live { native, state: state.clone(), retrying: false, next: None };
+        let live = Live { native, companion, state: state.clone(), retrying: false, next: None };
+        WINDOWS.with(|windows| windows.borrow_mut().insert(xwin as isize, state.clone()));
+        if let Some(control) = &control {
+            control.0.handle.set(xwin as isize);
+        }
         HIDDEN.set(true);
         unsafe {
             // A resize keeps the pixels there are, and only what is new gets the background.
@@ -813,43 +1062,18 @@ fn create_window(
             attributes.bit_gravity = NORTH_WEST_GRAVITY;
             (lib.change_window_attributes)(display, xwin, CW_BIT_GRAVITY, &mut attributes);
             (lib.select_input)(display, xwin, EVENT_MASK);
-            let title = CString::new(window.title.as_str()).unwrap_or_else(|_| CString::new("").unwrap());
-            (lib.store_name)(display, xwin, title.as_ptr());
+            set_window_title(lib, display, xwin, &window.title);
             let mut proto = wm_delete;
             (lib.set_wm_protocols)(display, xwin, &mut proto, 1);
-            let aware = ATOMS.get().aware;
-            if aware != 0 {
+            let atoms = ATOMS.get();
+            if atoms.aware != 0 {
                 let version = XDND_VERSION;
-                (lib.change_property)(display, xwin, aware, XA_ATOM, 32, 0, (&version as *const c_long).cast(), 1);
+                (lib.change_property)(display, xwin, atoms.aware, XA_ATOM, 32, 0, (&version as *const c_long).cast(), 1);
             }
 
-            let hints = (lib.alloc_size_hints)();
-            if !hints.is_null() {
-                if !window.resizable {
-                    (*hints).flags = P_MIN_SIZE | P_MAX_SIZE;
-                    (*hints).min_width = w;
-                    (*hints).min_height = h;
-                    (*hints).max_width = w;
-                    (*hints).max_height = h;
-                } else {
-                    if let Some(min) = window.min_size {
-                        (*hints).flags |= P_MIN_SIZE;
-                        (*hints).min_width = min[0] as i32;
-                        (*hints).min_height = min[1] as i32;
-                    }
-                    if let Some(max) = window.max_size {
-                        (*hints).flags |= P_MAX_SIZE;
-                        (*hints).max_width = max[0] as i32;
-                        (*hints).max_height = max[1] as i32;
-                    }
-                }
-                if (*hints).flags != 0 {
-                    (lib.set_wm_normal_hints)(display, xwin, hints);
-                }
-                (lib.free)(hints.cast());
-            }
+            apply_size_hints(lib, display, xwin, &window, w, h, aspect);
 
-            if !window.decorations {
+            if !window.decorations || window.custom_titlebar {
                 let motif_name = CString::new("_MOTIF_WM_HINTS").unwrap();
                 let atom = (lib.intern_atom)(display, motif_name.as_ptr(), 0);
                 if atom != 0 {
@@ -872,7 +1096,42 @@ fn create_window(
                     );
                 }
             }
+
+            if companion {
+                let mut states = Vec::with_capacity(3);
+                for atom in [atoms.above, atoms.skip_taskbar, atoms.skip_pager] {
+                    if atom != 0 {
+                        states.push(atom);
+                    }
+                }
+                if atoms.wm_state != 0 && !states.is_empty() {
+                    (lib.change_property)(
+                        display,
+                        xwin,
+                        atoms.wm_state,
+                        XA_ATOM,
+                        32,
+                        0,
+                        states.as_ptr().cast(),
+                        states.len() as c_int,
+                    );
+                }
+                if atoms.user_time != 0 {
+                    let zero: c_ulong = 0;
+                    (lib.change_property)(
+                        display,
+                        xwin,
+                        atoms.user_time,
+                        XA_CARDINAL,
+                        32,
+                        0,
+                        (&zero as *const c_ulong).cast(),
+                        1,
+                    );
+                }
+            }
         }
+        OPTIONS.set(Some(window));
         let factory = plugins.renderer.ok_or_else(|| {
             io::Error::other("no renderer: pass Plugins::renderer")
         })?;
@@ -890,15 +1149,24 @@ fn create_window(
             cursors: Vec::new(),
             xdnd: Xdnd::default(),
             focused: false,
+            maximized: false,
+            root_x: 0,
+            root_y: 0,
+            last_time: 0,
         }));
+        follow_titlebar();
         DEBUG.set(std::env::args().any(|a| a == "--debug"));
         let root_el = crate::popup::wrap_root(build());
         TREE.set(Some(root_el));
         crate::engine::mount();
         set_background(lib, native, crate::engine::host_root_bg());
-        unsafe {
-            (lib.map_window)(display, xwin);
-            (lib.flush)(display);
+        if control.is_some_and(|c| c.0.cancelled.get()) {
+            CLOSING.set(true);
+        } else {
+            unsafe {
+                (lib.map_window)(display, xwin);
+                (lib.flush)(display);
+            }
         }
         Ok(live)
     })
@@ -963,180 +1231,220 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, mut ev: XEvent) {
     let Some(win_entry) = live.iter().find(|l| l.native.window == target) else {
         return;
     };
-    let NativeWindow { display, window: xwin, .. } = win_entry.native;
-    enter(&win_entry.state, || unsafe {
-        match ev.kind {
-            CLIENT_MESSAGE => {
-                let atoms = ATOMS.get();
-                let kind = ev.client.message_type;
-                if kind == atoms.wm_protocols && ev.client.data[0] as Atom == wm_delete {
-                    CLOSING.set(true);
-                } else if kind != 0 {
-                    xdnd_message(lib, display, xwin, &atoms, kind, ev.client.data);
-                }
-            }
-            SELECTION_NOTIFY => {
-                let atoms = ATOMS.get();
-                if ev.selection.selection == atoms.selection {
-                    xdnd_receive(lib, display, xwin, &atoms, ev.selection.property);
-                }
-            }
-            FOCUS_IN => {
-                WIN.with(|slot| {
-                    if let Some(w) = slot.borrow_mut().as_mut() {
-                        w.focused = true;
+    let NativeWindow { display, window: xwin, screen } = win_entry.native;
+    enter(&win_entry.state, || {
+        crate::fault::caught(|| unsafe {
+            match ev.kind {
+                CLIENT_MESSAGE => {
+                    let atoms = ATOMS.get();
+                    let kind = ev.client.message_type;
+                    if kind == atoms.wm_protocols && ev.client.data[0] as Atom == wm_delete {
+                        CLOSING.set(true);
+                    } else if kind != 0 {
+                        xdnd_message(lib, display, xwin, &atoms, kind, ev.client.data);
                     }
-                });
-                super::note_focused(true);
-            }
-            CONFIGURE_NOTIFY => {
-                let (w, h) = (ev.configure.width, ev.configure.height);
-                if w > 0 && h > 0 {
-                    PENDING_SIZE.set(Some((w, h)));
                 }
-            }
-            UNMAP_NOTIFY => {
-                HIDDEN.set(true);
-                let (w, h) = size();
-                crate::engine::defer_damage(Rect { x: 0, y: 0, w, h });
-            }
-            MAP_NOTIFY => {
-                if HIDDEN.replace(false) {
+                PROPERTY_NOTIFY => {
+                    let atoms = ATOMS.get();
+                    if ev.property.atom == atoms.wm_state {
+                        sync_maximized(lib, display, xwin, &atoms);
+                    }
+                }
+                SELECTION_NOTIFY => {
+                    let atoms = ATOMS.get();
+                    if ev.selection.selection == atoms.selection {
+                        xdnd_receive(lib, display, xwin, &atoms, ev.selection.property);
+                    }
+                }
+                FOCUS_IN => {
+                    WIN.with(|slot| {
+                        if let Some(w) = slot.borrow_mut().as_mut() {
+                            w.focused = true;
+                        }
+                    });
+                    super::note_focused(true);
+                }
+                CONFIGURE_NOTIFY => {
+                    let (w, h) = (ev.configure.width, ev.configure.height);
+                    if w > 0 && h > 0 {
+                        PENDING_SIZE.set(Some((w, h)));
+                    }
+                }
+                UNMAP_NOTIFY => {
+                    HIDDEN.set(true);
                     let (w, h) = size();
-                    external::expose(Rect { x: 0, y: 0, w, h });
+                    crate::engine::defer_damage(Rect { x: 0, y: 0, w, h });
                 }
-            }
-            EXPOSE => {
-                external::expose(Rect {
-                    x: ev.expose.x,
-                    y: ev.expose.y,
-                    w: ev.expose.width,
-                    h: ev.expose.height,
-                });
-            }
-            MOTION_NOTIFY => {
-                sync_modifiers(ev.motion.state);
-                crate::engine::move_mouse(ev.motion.x, ev.motion.y);
-            }
-            LEAVE_NOTIFY => {
-                crate::engine::hover_left();
-            }
-            BUTTON_PRESS => {
-                reclaim_focus(lib, display, xwin);
-                sync_modifiers(ev.button.state);
-                match ev.button.button {
-                    1 => {
-                        crate::engine::click(ev.button.x, ev.button.y);
-                        crate::engine::update_frame();
+                MAP_NOTIFY => {
+                    if HIDDEN.replace(false) {
+                        let (w, h) = size();
+                        external::expose(Rect { x: 0, y: 0, w, h });
                     }
-                    2 | 8 | 9 => {
-                        let button = match ev.button.button {
-                            2 => crate::element::AuxButton::Middle,
-                            8 => crate::element::AuxButton::Back,
-                            _ => crate::element::AuxButton::Forward,
-                        };
-                        crate::engine::aux_down(button, ev.button.x, ev.button.y);
-                        crate::engine::update_frame();
-                    }
-                    3 => {
-                        crate::engine::context_menu(ev.button.x, ev.button.y);
-                        crate::engine::update_frame();
-                    }
-                    4 => {
-                        crate::engine::wheel(ev.button.x, ev.button.y, 120);
-                        crate::engine::update_frame();
-                    }
-                    5 => {
-                        crate::engine::wheel(ev.button.x, ev.button.y, -120);
-                        crate::engine::update_frame();
-                    }
-                    _ => {}
                 }
-            }
-            BUTTON_RELEASE => {
-                if ev.button.button == 1 {
-                    crate::engine::release(ev.button.x, ev.button.y);
-                    crate::engine::update_frame();
+                EXPOSE => {
+                    external::expose(Rect {
+                        x: ev.expose.x,
+                        y: ev.expose.y,
+                        w: ev.expose.width,
+                        h: ev.expose.height,
+                    });
                 }
-                let aux = match ev.button.button {
-                    2 => Some(crate::element::AuxButton::Middle),
-                    8 => Some(crate::element::AuxButton::Back),
-                    9 => Some(crate::element::AuxButton::Forward),
-                    _ => None,
-                };
-                if let Some(button) = aux {
-                    crate::engine::aux_up(button, ev.button.x, ev.button.y);
-                    crate::engine::update_frame();
-                }
-            }
-            KEY_PRESS => {
-                let mut buf = [0u8; 32];
-                let mut sym: KeySym = 0;
-                let n = (lib.lookup_string)(
-                    &mut ev.key,
-                    buf.as_mut_ptr().cast(),
-                    buf.len() as c_int,
-                    &mut sym,
-                    std::ptr::null_mut(),
-                );
-                let ctrl = ev.key.state & CONTROL_MASK != 0 || sym == 0xFFE3 || sym == 0xFFE4;
-                let shift = ev.key.state & SHIFT_MASK != 0 || sym == 0xFFE1 || sym == 0xFFE2;
-                let alt = ev.key.state & MOD1_MASK != 0 || sym == 0xFFE9 || sym == 0xFFEA;
-                let super_key = ev.key.state & MOD4_MASK != 0 || sym == 0xFFEB || sym == 0xFFEC;
-                CTRL_DOWN.set(ctrl);
-                SHIFT_DOWN.set(shift);
-                ALT_DOWN.set(alt);
-                SUPER_DOWN.set(super_key);
-                crate::win::note_modifiers();
-                let mut handled = false;
-                if let Some(vk) = keysym_to_vk(sym) {
-                    handled = crate::engine::key(vk, ctrl, shift);
-                }
-                if !handled && !ctrl && !alt && !super_key && n > 0 {
-                    if let Ok(s) = std::str::from_utf8(&buf[..n as usize]) {
-                        for c in s.chars() {
-                            if !c.is_control() {
-                                handled |= crate::engine::char_input(c);
-                            }
+                MOTION_NOTIFY => {
+                    sync_modifiers(ev.motion.state);
+                    let (win_w, win_h) = WIN.with(|slot| {
+                        slot.borrow_mut().as_mut().map_or((0, 0), |w| {
+                            w.root_x = ev.motion.x_root;
+                            w.root_y = ev.motion.y_root;
+                            w.last_time = ev.motion.time;
+                            (w.w, w.h)
+                        })
+                    });
+                    crate::engine::move_mouse(ev.motion.x, ev.motion.y);
+                    if ev.motion.state & BUTTON1_MASK == 0 && is_frameless_resizable() {
+                        if let Some((_, cursor)) = resize_edge(ev.motion.x, ev.motion.y, win_w, win_h) {
+                            crate::win::set_resize_cursor(cursor);
                         }
                     }
                 }
-                if handled {
-                    crate::engine::update_frame();
+                LEAVE_NOTIFY => {
+                    crate::engine::hover_left();
                 }
-            }
-            KEY_RELEASE => {
-                let mut buf = [0u8; 4];
-                let mut sym: KeySym = 0;
-                let _ = (lib.lookup_string)(
-                    &mut ev.key,
-                    buf.as_mut_ptr().cast(),
-                    buf.len() as c_int,
-                    &mut sym,
-                    std::ptr::null_mut(),
-                );
-                match sym {
-                    0xFFE1 | 0xFFE2 => SHIFT_DOWN.set(false),
-                    0xFFE3 | 0xFFE4 => CTRL_DOWN.set(false),
-                    0xFFE9 | 0xFFEA => ALT_DOWN.set(false),
-                    0xFFEB | 0xFFEC => SUPER_DOWN.set(false),
-                    _ => {}
-                }
-                crate::win::note_modifiers();
-            }
-            FOCUS_OUT => {
-                WIN.with(|slot| {
-                    if let Some(w) = slot.borrow_mut().as_mut() {
-                        w.focused = false;
+                BUTTON_PRESS => {
+                    reclaim_focus(lib, display, xwin);
+                    sync_modifiers(ev.button.state);
+                    let (win_w, win_h) = WIN.with(|slot| {
+                        slot.borrow_mut().as_mut().map_or((0, 0), |w| {
+                            w.root_x = ev.button.x_root;
+                            w.root_y = ev.button.y_root;
+                            w.last_time = ev.button.time;
+                            (w.w, w.h)
+                        })
+                    });
+                    match ev.button.button {
+                        1 => {
+                            if is_frameless_resizable() {
+                                if let Some((dir, _)) = resize_edge(ev.button.x, ev.button.y, win_w, win_h) {
+                                    start_wm_moveresize(lib, display, screen, xwin, ev.button.x_root, ev.button.y_root, dir);
+                                    return;
+                                }
+                            }
+                            crate::engine::click(ev.button.x, ev.button.y);
+                            crate::engine::update_frame();
+                        }
+                        2 | 8 | 9 => {
+                            let button = match ev.button.button {
+                                2 => crate::element::AuxButton::Middle,
+                                8 => crate::element::AuxButton::Back,
+                                _ => crate::element::AuxButton::Forward,
+                            };
+                            crate::engine::aux_down(button, ev.button.x, ev.button.y);
+                            crate::engine::update_frame();
+                        }
+                        3 => {
+                            crate::engine::context_menu(ev.button.x, ev.button.y);
+                            crate::engine::update_frame();
+                        }
+                        4 => {
+                            crate::engine::wheel(ev.button.x, ev.button.y, 120);
+                            crate::engine::update_frame();
+                        }
+                        5 => {
+                            crate::engine::wheel(ev.button.x, ev.button.y, -120);
+                            crate::engine::update_frame();
+                        }
+                        _ => {}
                     }
-                });
-                super::note_focused(false);
-                sync_modifiers(0);
-                crate::win::note_modifiers();
-                crate::engine::capture_lost();
+                }
+                BUTTON_RELEASE => {
+                    if ev.button.button == 1 {
+                        crate::engine::release(ev.button.x, ev.button.y);
+                        crate::engine::update_frame();
+                    }
+                    let aux = match ev.button.button {
+                        2 => Some(crate::element::AuxButton::Middle),
+                        8 => Some(crate::element::AuxButton::Back),
+                        9 => Some(crate::element::AuxButton::Forward),
+                        _ => None,
+                    };
+                    if let Some(button) = aux {
+                        crate::engine::aux_up(button, ev.button.x, ev.button.y);
+                        crate::engine::update_frame();
+                    }
+                }
+                KEY_PRESS => {
+                    WIN.with(|slot| {
+                        if let Some(w) = slot.borrow_mut().as_mut() {
+                            w.last_time = ev.key.time;
+                        }
+                    });
+                    let mut buf = [0u8; 32];
+                    let mut sym: KeySym = 0;
+                    let n = (lib.lookup_string)(
+                        &mut ev.key,
+                        buf.as_mut_ptr().cast(),
+                        buf.len() as c_int,
+                        &mut sym,
+                        std::ptr::null_mut(),
+                    );
+                    let ctrl = ev.key.state & CONTROL_MASK != 0 || sym == 0xFFE3 || sym == 0xFFE4;
+                    let shift = ev.key.state & SHIFT_MASK != 0 || sym == 0xFFE1 || sym == 0xFFE2;
+                    let alt = ev.key.state & MOD1_MASK != 0 || sym == 0xFFE9 || sym == 0xFFEA;
+                    let super_key = ev.key.state & MOD4_MASK != 0 || sym == 0xFFEB || sym == 0xFFEC;
+                    CTRL_DOWN.set(ctrl);
+                    SHIFT_DOWN.set(shift);
+                    ALT_DOWN.set(alt);
+                    SUPER_DOWN.set(super_key);
+                    crate::win::note_modifiers();
+                    let mut handled = false;
+                    if let Some(vk) = keysym_to_vk(sym) {
+                        handled = crate::engine::key(vk, ctrl, shift);
+                    }
+                    if !handled && !ctrl && !alt && !super_key && n > 0 {
+                        if let Ok(s) = std::str::from_utf8(&buf[..n as usize]) {
+                            for c in s.chars() {
+                                if !c.is_control() {
+                                    handled |= crate::engine::char_input(c);
+                                }
+                            }
+                        }
+                    }
+                    if handled {
+                        crate::engine::update_frame();
+                    }
+                }
+                KEY_RELEASE => {
+                    let mut buf = [0u8; 4];
+                    let mut sym: KeySym = 0;
+                    let _ = (lib.lookup_string)(
+                        &mut ev.key,
+                        buf.as_mut_ptr().cast(),
+                        buf.len() as c_int,
+                        &mut sym,
+                        std::ptr::null_mut(),
+                    );
+                    match sym {
+                        0xFFE1 | 0xFFE2 => SHIFT_DOWN.set(false),
+                        0xFFE3 | 0xFFE4 => CTRL_DOWN.set(false),
+                        0xFFE9 | 0xFFEA => ALT_DOWN.set(false),
+                        0xFFEB | 0xFFEC => SUPER_DOWN.set(false),
+                        _ => {}
+                    }
+                    crate::win::note_modifiers();
+                }
+                FOCUS_OUT => {
+                    WIN.with(|slot| {
+                        if let Some(w) = slot.borrow_mut().as_mut() {
+                            w.focused = false;
+                        }
+                    });
+                    super::note_focused(false);
+                    sync_modifiers(0);
+                    crate::win::note_modifiers();
+                    crate::engine::capture_lost();
+                }
+                _ => {}
             }
-            _ => {}
-        }
+        });
     });
 }
 
@@ -1160,6 +1468,17 @@ fn intern_atoms(lib: &X11, display: *mut Display) -> Atoms {
         property: atom("VITREO_XDND"),
         wm_state: atom("_NET_WM_STATE"),
         attention: atom("_NET_WM_STATE_DEMANDS_ATTENTION"),
+        max_vert: atom("_NET_WM_STATE_MAXIMIZED_VERT"),
+        max_horz: atom("_NET_WM_STATE_MAXIMIZED_HORZ"),
+        above: atom("_NET_WM_STATE_ABOVE"),
+        skip_taskbar: atom("_NET_WM_STATE_SKIP_TASKBAR"),
+        skip_pager: atom("_NET_WM_STATE_SKIP_PAGER"),
+        active_window: atom("_NET_ACTIVE_WINDOW"),
+        moveresize: atom("_NET_WM_MOVERESIZE"),
+        net_wm_name: atom("_NET_WM_NAME"),
+        utf8_string: atom("UTF8_STRING"),
+        gtk_theme_variant: atom("_GTK_THEME_VARIANT"),
+        user_time: atom("_NET_WM_USER_TIME"),
     }
 }
 
@@ -1348,8 +1667,10 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
         let woke = WAKE_DIRTY.swap(false, Ordering::AcqRel);
         if let Some(first) = live.first().filter(|_| woke) {
             enter(&first.state, || {
-                super::scheme_changed();
-                crate::win::run_wake_hooks();
+                crate::fault::caught(|| {
+                    super::scheme_changed();
+                    crate::win::run_wake_hooks();
+                });
             });
         }
         let mut i = 0;
@@ -1364,7 +1685,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
                 live.remove(i);
             }
         }
-        if QUIT_REQUESTED.get() || live.is_empty() {
+        if QUIT_REQUESTED.get() || live.iter().all(|window| window.companion) {
             return Ok(());
         }
         if !QUEUE.with(|q| q.borrow().is_empty()) {
@@ -1448,8 +1769,9 @@ pub fn set_title(s: &str) {
         }
         win.debug_title.clear();
         win.debug_title.push_str(s);
-        if let Ok(title) = CString::new(s) {
-            unsafe { (lib.store_name)(win.native.display, win.native.window, title.as_ptr()) };
+        unsafe {
+            set_window_title(lib, win.native.display, win.native.window, s);
+            (lib.flush)(win.native.display);
         }
     });
 }
@@ -1700,9 +2022,29 @@ pub fn clipboard_files() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// The window manager decides what comes to the front: the window asks for attention.
+/// Raises the window and asks the window manager to activate it (`_NET_ACTIVE_WINDOW`).
 pub fn bring_to_front() {
-    request_attention();
+    let Some((native, time)) = WIN.with(|slot| slot.borrow().as_ref().map(|w| (w.native, w.last_time))) else { return };
+    let Ok(lib) = x11() else { return };
+    let atoms = ATOMS.get();
+    unsafe {
+        (lib.map_raised)(native.display, native.window);
+        if atoms.active_window != 0 {
+            let root = (lib.root_window)(native.display, native.screen);
+            send_client(
+                lib,
+                native.display,
+                root,
+                native.window,
+                atoms.active_window,
+                [1, time as c_long, 0, 0, 0],
+                SUBSTRUCTURE_MASK,
+            );
+        } else {
+            (lib.flush)(native.display);
+            request_attention();
+        }
+    }
 }
 
 /// Windows only: X11 has no per-process right to the foreground.
@@ -1872,28 +2214,115 @@ impl Drop for SchemeWatch {
     }
 }
 
-pub fn minimize() {}
-
-pub fn is_maximized() -> bool {
-    false
+pub fn minimize() {
+    let Some(native) = WIN.with(|slot| slot.borrow().as_ref().map(|w| w.native)) else { return };
+    let Ok(lib) = x11() else { return };
+    unsafe {
+        (lib.iconify_window)(native.display, native.window, native.screen);
+        (lib.flush)(native.display);
+    }
 }
 
-pub fn toggle_maximize() {}
+pub fn is_maximized() -> bool {
+    WIN.with(|slot| slot.borrow().as_ref().is_some_and(|w| w.maximized))
+}
+
+pub fn toggle_maximize() {
+    let Some(native) = WIN.with(|slot| slot.borrow().as_ref().map(|w| w.native)) else { return };
+    let Ok(lib) = x11() else { return };
+    let atoms = ATOMS.get();
+    if atoms.wm_state == 0 || atoms.max_vert == 0 || atoms.max_horz == 0 {
+        return;
+    }
+    unsafe {
+        let root = (lib.root_window)(native.display, native.screen);
+        send_client(
+            lib,
+            native.display,
+            root,
+            native.window,
+            atoms.wm_state,
+            [NET_WM_STATE_TOGGLE, atoms.max_vert as c_long, atoms.max_horz as c_long, 1, 0],
+            SUBSTRUCTURE_MASK,
+        );
+    }
+}
 
 /// X11 has no such setting of its own.
 pub(crate) fn double_click_time() -> Duration {
     Duration::from_millis(400)
 }
 
-pub fn begin_drag_move() {}
+pub fn begin_drag_move() {
+    if crate::engine::click_count() == 2 {
+        toggle_maximize();
+        return;
+    }
+    let Some((native, mut rx, mut ry)) =
+        WIN.with(|slot| slot.borrow().as_ref().map(|w| (w.native, w.root_x, w.root_y)))
+    else {
+        return;
+    };
+    let Ok(lib) = x11() else { return };
+    unsafe {
+        let (mut root_ret, mut child_ret, mut wx, mut wy, mut mask) = (0, 0, 0, 0, 0);
+        let (mut qx, mut qy) = (0, 0);
+        if (lib.query_pointer)(
+            native.display,
+            native.window,
+            &mut root_ret,
+            &mut child_ret,
+            &mut qx,
+            &mut qy,
+            &mut wx,
+            &mut wy,
+            &mut mask,
+        ) != 0
+        {
+            rx = qx;
+            ry = qy;
+        }
+        start_wm_moveresize(lib, native.display, native.screen, native.window, rx, ry, NET_WM_MOVERESIZE_MOVE);
+    }
+}
 
-pub fn set_dark_titlebar(_dark: bool) {}
+pub fn set_dark_titlebar(dark: bool) {
+    OWN_TITLEBAR.set(true);
+    paint_titlebar(dark);
+}
 
-pub(crate) fn follow_titlebar() {}
+pub(crate) fn follow_titlebar() {
+    if !OWN_TITLEBAR.get() {
+        paint_titlebar(super::scheme().get_untracked() == ColorScheme::Dark);
+    }
+}
+
+fn paint_titlebar(dark: bool) {
+    let Some(native) = WIN.with(|slot| slot.borrow().as_ref().map(|w| w.native)) else { return };
+    let Ok(lib) = x11() else { return };
+    let atoms = ATOMS.get();
+    if atoms.gtk_theme_variant == 0 || atoms.utf8_string == 0 {
+        return;
+    }
+    let variant = if dark { b"dark".as_slice() } else { b"light".as_slice() };
+    unsafe {
+        (lib.change_property)(
+            native.display,
+            native.window,
+            atoms.gtk_theme_variant,
+            atoms.utf8_string,
+            8,
+            0,
+            variant.as_ptr(),
+            variant.len() as c_int,
+        );
+        (lib.flush)(native.display);
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{key_char, keysym_to_vk, KeySym};
+    use super::{aspect_ratio, key_char, keysym_to_vk, resize_edge, state_is_maximized, Atoms, KeySym};
 
     #[test]
     fn keysym_mapping_covers_punctuation_navigation_and_function_keys() {
@@ -1933,6 +2362,39 @@ mod tests {
         }
         assert_eq!(keysym_to_vk(b'\\' as _), Some(0xDC));
     }
+
+    #[test]
+    fn frameless_resize_edges_map_to_ewmh_directions_and_cursors() {
+        use crate::Cursor;
+        assert_eq!(resize_edge(0, 0, 200, 100), Some((0, Cursor::NwseResize)));
+        assert_eq!(resize_edge(100, 2, 200, 100), Some((1, Cursor::NsResize)));
+        assert_eq!(resize_edge(198, 2, 200, 100), Some((2, Cursor::NeswResize)));
+        assert_eq!(resize_edge(198, 50, 200, 100), Some((3, Cursor::EwResize)));
+        assert_eq!(resize_edge(199, 99, 200, 100), Some((4, Cursor::NwseResize)));
+        assert_eq!(resize_edge(100, 99, 200, 100), Some((5, Cursor::NsResize)));
+        assert_eq!(resize_edge(2, 99, 200, 100), Some((6, Cursor::NeswResize)));
+        assert_eq!(resize_edge(2, 50, 200, 100), Some((7, Cursor::EwResize)));
+        assert_eq!(resize_edge(50, 50, 200, 100), None);
+    }
+
+    #[test]
+    fn aspect_ratio_reduces_and_rejects_invalid_values() {
+        assert_eq!(aspect_ratio(1.5), Some((3, 2)));
+        assert_eq!(aspect_ratio(16.0 / 9.0), Some((8889, 5000)));
+        assert_eq!(aspect_ratio(0.0), None);
+        assert_eq!(aspect_ratio(-1.0), None);
+        assert_eq!(aspect_ratio(f32::NAN), None);
+        assert_eq!(aspect_ratio(f32::INFINITY), None);
+    }
+
+    #[test]
+    fn maximized_requires_both_horizontal_and_vertical_ewmh_states() {
+        let atoms = Atoms { max_vert: 10, max_horz: 11, ..Atoms::default() };
+        assert!(!state_is_maximized(&[], &atoms));
+        assert!(!state_is_maximized(&[10], &atoms));
+        assert!(!state_is_maximized(&[11], &atoms));
+        assert!(state_is_maximized(&[99, 10, 11], &atoms));
+    }
 }
 
 /// Windows are always drawn as laid out on Linux yet.
@@ -1953,6 +2415,34 @@ pub fn set_badge(_badge: Option<super::Badge<'_>>) {}
 
 pub fn announce(_text: &str, _polite: bool) {}
 
-pub(crate) fn close_window(_handle: isize) {}
+pub(crate) fn close_window(handle: isize) {
+    let state = WINDOWS.with(|windows| windows.borrow().get(&handle).cloned());
+    if let Some(state) = state {
+        enter(&state, || CLOSING.set(true));
+        signal_pipe();
+    }
+}
 
-pub(crate) fn fit_window(_handle: isize, _aspect: f32) {}
+pub(crate) fn fit_window(handle: isize, aspect: f32) {
+    if !aspect.is_finite() || aspect <= 0.0 {
+        return;
+    }
+    let Some(state) = WINDOWS.with(|windows| windows.borrow().get(&handle).cloned()) else { return };
+    let Ok(lib) = x11() else { return };
+    enter(&state, || {
+        let Some((native, w, h)) = WIN.with(|slot| slot.borrow().as_ref().map(|w| (w.native, w.w, w.h))) else { return };
+        OPTIONS.with(|options| {
+            let options = options.borrow();
+            let Some(window) = options.as_ref() else { return };
+            let min = window.min_size.unwrap_or([1, 1]);
+            let next = crate::window::same_area([w.max(1) as u32, h.max(1) as u32], aspect, min);
+            unsafe {
+                apply_size_hints(lib, native.display, native.window, window, w, h, Some(aspect));
+                if next[0] as i32 != w || next[1] as i32 != h {
+                    (lib.resize_window)(native.display, native.window, next[0], next[1]);
+                }
+                (lib.flush)(native.display);
+            }
+        });
+    });
+}
