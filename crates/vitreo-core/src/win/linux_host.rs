@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::mem::zeroed;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,8 @@ const LEAVE_NOTIFY: c_int = 8;
 const FOCUS_IN: c_int = 9;
 const FOCUS_OUT: c_int = 10;
 const PROPERTY_NOTIFY: c_int = 28;
+const SELECTION_CLEAR: c_int = 29;
+const SELECTION_REQUEST: c_int = 30;
 const SELECTION_NOTIFY: c_int = 31;
 const XA_ATOM: Atom = 4;
 const XA_CARDINAL: Atom = 6;
@@ -98,6 +100,7 @@ const NET_WM_MOVERESIZE_MOVE: c_long = 8;
 const SUBSTRUCTURE_MASK: c_long = (1 << 19) | (1 << 20);
 
 const LC_CTYPE: c_int = 0;
+const LC_TIME_MASK: c_int = 1 << 2;
 const XIM_PREEDIT_NOTHING: c_ulong = 0x0008;
 const XIM_STATUS_NOTHING: c_ulong = 0x0400;
 const X_BUFFER_OVERFLOW: c_int = -1;
@@ -136,8 +139,37 @@ union XEvent {
     configure: XConfigureEvent,
     property: XPropertyEvent,
     client: XClientMessageEvent,
+    selection_clear: XSelectionClearEvent,
+    selection_request: XSelectionRequestEvent,
     selection: XSelectionEvent,
     pad: [c_long; 24],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct XSelectionClearEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: XWindow,
+    selection: Atom,
+    time: c_ulong,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct XSelectionRequestEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    owner: XWindow,
+    requestor: XWindow,
+    selection: Atom,
+    target: Atom,
+    property: Atom,
+    time: c_ulong,
 }
 
 #[repr(C)]
@@ -194,6 +226,16 @@ struct Atoms {
     utf8_string: Atom,
     gtk_theme_variant: Atom,
     user_time: Atom,
+    clipboard: Atom,
+    targets: Atom,
+    incr: Atom,
+    string: Atom,
+    text_plain: Atom,
+    text_plain_utf8: Atom,
+    text_html: Atom,
+    image_png: Atom,
+    clip_prop: Atom,
+    wm_icon: Atom,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -408,6 +450,15 @@ extern "C" {
     fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
     fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
     fn setlocale(category: c_int, locale: *const c_char) -> *const c_char;
+    fn newlocale(category_mask: c_int, locale: *const c_char, base: *mut c_void) -> *mut c_void;
+    fn freelocale(loc: *mut c_void);
+    fn strftime_l(
+        s: *mut c_char,
+        max: usize,
+        format: *const c_char,
+        tm: *const Tm,
+        loc: *mut c_void,
+    ) -> usize;
 }
 
 struct Xim {
@@ -471,11 +522,13 @@ struct X11 {
         *const u8,
         c_int,
     ) -> c_int,
+    delete_property: unsafe extern "C" fn(*mut Display, XWindow, Atom) -> c_int,
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
     sync: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
     pending: unsafe extern "C" fn(*mut Display) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut XEvent) -> c_int,
     peek_event: unsafe extern "C" fn(*mut Display, *mut XEvent) -> c_int,
+    check_typed_window_event: unsafe extern "C" fn(*mut Display, XWindow, c_int, *mut XEvent) -> c_int,
     connection_number: unsafe extern "C" fn(*mut Display) -> c_int,
     lookup_string: unsafe extern "C" fn(
         *mut XKeyEvent,
@@ -491,6 +544,9 @@ struct X11 {
     free_cursor: unsafe extern "C" fn(*mut Display, XCursor) -> c_int,
     send_event: unsafe extern "C" fn(*mut Display, XWindow, c_int, c_long, *mut XEvent) -> c_int,
     convert_selection: unsafe extern "C" fn(*mut Display, Atom, Atom, Atom, XWindow, c_ulong) -> c_int,
+    set_selection_owner: unsafe extern "C" fn(*mut Display, Atom, XWindow, c_ulong) -> c_int,
+    get_selection_owner: unsafe extern "C" fn(*mut Display, Atom) -> XWindow,
+    bell: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
     get_window_property: unsafe extern "C" fn(
         *mut Display,
         XWindow,
@@ -582,11 +638,13 @@ fn x11() -> io::Result<&'static X11> {
                 set_wm_normal_hints: sym!("XSetWMNormalHints"),
                 free: sym!("XFree"),
                 change_property: sym!("XChangeProperty"),
+                delete_property: sym!("XDeleteProperty"),
                 flush: sym!("XFlush"),
                 sync: sym!("XSync"),
                 pending: sym!("XPending"),
                 next_event: sym!("XNextEvent"),
                 peek_event: sym!("XPeekEvent"),
+                check_typed_window_event: sym!("XCheckTypedWindowEvent"),
                 connection_number: sym!("XConnectionNumber"),
                 lookup_string: sym!("XLookupString"),
                 set_detectable_auto_repeat: crate::dl::sym(handle, "XkbSetDetectableAutoRepeat").ok(),
@@ -608,6 +666,9 @@ fn x11() -> io::Result<&'static X11> {
                 free_cursor: sym!("XFreeCursor"),
                 send_event: sym!("XSendEvent"),
                 convert_selection: sym!("XConvertSelection"),
+                set_selection_owner: sym!("XSetSelectionOwner"),
+                get_selection_owner: sym!("XGetSelectionOwner"),
+                bell: sym!("XBell"),
                 get_window_property: sym!("XGetWindowProperty"),
                 translate_coordinates: sym!("XTranslateCoordinates"),
                 get_input_focus: sym!("XGetInputFocus"),
@@ -732,15 +793,25 @@ use super::{
     KEY_REPEAT, LOOP_BUSY, PENDING_SIZE, QUEUE, RESIZE_CURSOR, RUNNING, SHIFT_DOWN, SUPER_DOWN, TREE,
 };
 
+#[derive(Default, Clone)]
+struct ClipboardData {
+    owner: XWindow,
+    text: Option<String>,
+    html: Option<String>,
+    png: Option<Vec<u8>>,
+}
+
 thread_local! {
     static QUIT_REQUESTED: Cell<bool> = const { Cell::new(false) };
-    static CLIPBOARD_FALLBACK: RefCell<String> = const { RefCell::new(String::new()) };
+    static CLIPBOARD_DATA: RefCell<ClipboardData> = RefCell::new(ClipboardData::default());
     static ATOMS: Cell<Atoms> = Cell::new(Atoms::default());
     static WINDOWS: RefCell<crate::idhash::IdMap<isize, Rc<State>>> = RefCell::new(crate::idhash::IdMap::default());
 }
 
 static WAKE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 static WAKE_DIRTY: AtomicBool = AtomicBool::new(false);
+static LAST_ACTIVE_XWIN: AtomicU64 = AtomicU64::new(0);
+static PORTAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn signal_pipe() {
     let fd = WAKE_WRITE_FD.load(Ordering::Acquire);
@@ -1129,6 +1200,7 @@ fn create_window(
         // From here on an error drops this, which takes the window down after its backend.
         let live = Live { native, companion, state: state.clone(), retrying: false, next: None };
         WINDOWS.with(|windows| windows.borrow_mut().insert(xwin as isize, state.clone()));
+        LAST_ACTIVE_XWIN.store(xwin, Ordering::Relaxed);
         if let Some(control) = &control {
             control.0.handle.set(xwin as isize);
         }
@@ -1406,6 +1478,18 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                         sync_maximized(lib, display, xwin, &atoms);
                     }
                 }
+                SELECTION_CLEAR => {
+                    let atoms = ATOMS.get();
+                    if ev.selection_clear.selection == atoms.clipboard {
+                        CLIPBOARD_DATA.with(|c| c.borrow_mut().owner = 0);
+                    }
+                }
+                SELECTION_REQUEST => {
+                    let atoms = ATOMS.get();
+                    if ev.selection_request.selection == atoms.clipboard {
+                        handle_selection_request(lib, &atoms, ev.selection_request);
+                    }
+                }
                 SELECTION_NOTIFY => {
                     let atoms = ATOMS.get();
                     if ev.selection.selection == atoms.selection {
@@ -1413,6 +1497,7 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                     }
                 }
                 FOCUS_IN => {
+                    LAST_ACTIVE_XWIN.store(xwin, Ordering::Relaxed);
                     let xic = WIN.with(|slot| {
                         slot.borrow_mut().as_mut().map_or(std::ptr::null_mut(), |w| {
                             w.focused = true;
@@ -1674,6 +1759,16 @@ fn intern_atoms(lib: &X11, display: *mut Display) -> Atoms {
         utf8_string: atom("UTF8_STRING"),
         gtk_theme_variant: atom("_GTK_THEME_VARIANT"),
         user_time: atom("_NET_WM_USER_TIME"),
+        clipboard: atom("CLIPBOARD"),
+        targets: atom("TARGETS"),
+        incr: atom("INCR"),
+        string: atom("STRING"),
+        text_plain: atom("text/plain"),
+        text_plain_utf8: atom("text/plain;charset=utf-8"),
+        text_html: atom("text/html"),
+        image_png: atom("image/png"),
+        clip_prop: atom("VITREO_CLIP"),
+        wm_icon: atom("_NET_WM_ICON"),
     }
 }
 
@@ -2035,35 +2130,253 @@ pub(crate) fn wheel_pixels(delta: i32, _height: i32) -> f64 {
     delta as f64 / 120.0 * 100.0
 }
 
-pub fn clipboard_text() -> Option<String> {
-    if let Some(bytes) = clipboard_bytes(None) {
-        if let Ok(text) = String::from_utf8(bytes) {
-            return Some(text);
-        }
+fn decode_html_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
     }
-    let fallback = CLIPBOARD_FALLBACK.with(|c| c.borrow().clone());
-    (!fallback.is_empty()).then_some(fallback)
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string());
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        return Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string());
+    }
+    let text = String::from_utf8(bytes.to_vec()).ok()?;
+    Some(text.trim_end_matches('\0').to_string())
 }
 
-/// Reads HTML from the clipboard; not offered on this host.
-pub fn clipboard_html() -> Option<String> {
+fn current_native() -> Option<NativeWindow> {
+    WIN.with(|slot| slot.borrow().as_ref().map(|w| w.native))
+}
+
+unsafe fn handle_selection_request(lib: &X11, atoms: &Atoms, req: XSelectionRequestEvent) {
+    let prop = if req.property != 0 { req.property } else { req.target };
+    let data = CLIPBOARD_DATA.with(|c| c.borrow().clone());
+    let mut reply_prop: Atom = 0;
+    if req.target == atoms.targets {
+        let mut offered = vec![atoms.targets];
+        if data.text.is_some() {
+            for atom in [atoms.utf8_string, atoms.text_plain_utf8, atoms.text_plain, atoms.string] {
+                if atom != 0 {
+                    offered.push(atom);
+                }
+            }
+        }
+        if data.html.is_some() && atoms.text_html != 0 {
+            offered.push(atoms.text_html);
+        }
+        if data.png.is_some() && atoms.image_png != 0 {
+            offered.push(atoms.image_png);
+        }
+        (lib.change_property)(
+            req.display,
+            req.requestor,
+            prop,
+            XA_ATOM,
+            32,
+            0,
+            offered.as_ptr().cast(),
+            offered.len() as c_int,
+        );
+        reply_prop = prop;
+    } else if req.target == atoms.text_html {
+        if let Some(html) = &data.html {
+            (lib.change_property)(req.display, req.requestor, prop, req.target, 8, 0, html.as_ptr(), html.len() as c_int);
+            reply_prop = prop;
+        }
+    } else if req.target == atoms.image_png {
+        if let Some(png) = &data.png {
+            (lib.change_property)(req.display, req.requestor, prop, req.target, 8, 0, png.as_ptr(), png.len() as c_int);
+            reply_prop = prop;
+        }
+    } else if req.target == atoms.utf8_string
+        || req.target == atoms.text_plain_utf8
+        || req.target == atoms.text_plain
+        || req.target == atoms.string
+    {
+        if let Some(text) = &data.text {
+            (lib.change_property)(req.display, req.requestor, prop, req.target, 8, 0, text.as_ptr(), text.len() as c_int);
+            reply_prop = prop;
+        }
+    }
+    let mut notify: XEvent = zeroed();
+    notify.selection = XSelectionEvent {
+        kind: SELECTION_NOTIFY,
+        serial: 0,
+        send_event: 1,
+        display: req.display,
+        requestor: req.requestor,
+        selection: req.selection,
+        target: req.target,
+        property: reply_prop,
+        time: req.time,
+    };
+    (lib.send_event)(req.display, req.requestor, 0, 0, &mut notify);
+    (lib.flush)(req.display);
+}
+
+fn owns_x11_clipboard() -> bool {
+    let owner = CLIPBOARD_DATA.with(|c| c.borrow().owner);
+    if owner == 0 {
+        return false;
+    }
+    let (Ok(lib), Some(native)) = (x11(), current_native()) else { return false };
+    let atoms = ATOMS.get();
+    atoms.clipboard != 0 && unsafe { (lib.get_selection_owner)(native.display, atoms.clipboard) == owner }
+}
+
+fn x11_claim_clipboard() -> bool {
+    let (Ok(lib), Some(native)) = (x11(), current_native()) else { return false };
+    let atoms = ATOMS.get();
+    if atoms.clipboard == 0 {
+        return false;
+    }
+    unsafe {
+        (lib.set_selection_owner)(native.display, atoms.clipboard, native.window, 0);
+        (lib.flush)(native.display);
+        let claimed = (lib.get_selection_owner)(native.display, atoms.clipboard) == native.window;
+        CLIPBOARD_DATA.with(|c| c.borrow_mut().owner = if claimed { native.window } else { 0 });
+        claimed
+    }
+}
+
+fn x11_read_selection(targets: &[Atom]) -> Option<Vec<u8>> {
+    let lib = x11().ok()?;
+    let native = current_native()?;
+    let atoms = ATOMS.get();
+    if atoms.clipboard == 0 || atoms.clip_prop == 0 {
+        return None;
+    }
+    unsafe {
+        let owner = (lib.get_selection_owner)(native.display, atoms.clipboard);
+        if owner == 0 || owner == native.window {
+            return None;
+        }
+        let xfd = (lib.connection_number)(native.display);
+        for &target in targets {
+            if target == 0 {
+                continue;
+            }
+            (lib.delete_property)(native.display, native.window, atoms.clip_prop);
+            (lib.convert_selection)(native.display, atoms.clipboard, target, atoms.clip_prop, native.window, 0);
+            (lib.flush)(native.display);
+            let deadline = Instant::now() + Duration::from_millis(400);
+            let mut prop: Atom = 0;
+            loop {
+                let mut ev: XEvent = zeroed();
+                if (lib.check_typed_window_event)(native.display, native.window, SELECTION_NOTIFY, &mut ev) != 0 {
+                    if ev.selection.selection == atoms.clipboard {
+                        prop = ev.selection.property;
+                        break;
+                    }
+                    continue;
+                }
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                let mut pfd = PollFd { fd: xfd, events: POLLIN, revents: 0 };
+                poll(&mut pfd, 1, rem.as_millis().min(100) as c_int);
+            }
+            if prop == 0 {
+                continue;
+            }
+            let (mut kind, mut format, mut items, mut after) = (0, 0, 0, 0);
+            let mut data: *mut u8 = std::ptr::null_mut();
+            let status = (lib.get_window_property)(
+                native.display,
+                native.window,
+                prop,
+                0,
+                1 << 24,
+                1,
+                0,
+                &mut kind,
+                &mut format,
+                &mut items,
+                &mut after,
+                &mut data,
+            );
+            if status != 0 || data.is_null() {
+                continue;
+            }
+            if kind == atoms.incr {
+                (lib.free)(data.cast());
+                let mut out = Vec::new();
+                let incr_deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    let mut pev: XEvent = zeroed();
+                    if (lib.check_typed_window_event)(native.display, native.window, PROPERTY_NOTIFY, &mut pev) != 0 {
+                        if pev.property.atom != prop || pev.property.state != 0 {
+                            continue;
+                        }
+                        let (mut ck, mut cf, mut ci, mut ca) = (0, 0, 0, 0);
+                        let mut cdata: *mut u8 = std::ptr::null_mut();
+                        if (lib.get_window_property)(
+                            native.display,
+                            native.window,
+                            prop,
+                            0,
+                            1 << 24,
+                            1,
+                            0,
+                            &mut ck,
+                            &mut cf,
+                            &mut ci,
+                            &mut ca,
+                            &mut cdata,
+                        ) == 0
+                            && !cdata.is_null()
+                        {
+                            let len = if cf == 8 { ci as usize } else { 0 };
+                            if len == 0 {
+                                (lib.free)(cdata.cast());
+                                break;
+                            }
+                            out.extend_from_slice(std::slice::from_raw_parts(cdata, len));
+                            (lib.free)(cdata.cast());
+                        } else {
+                            break;
+                        }
+                        continue;
+                    }
+                    let rem = incr_deadline.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        break;
+                    }
+                    let mut pfd = PollFd { fd: xfd, events: POLLIN, revents: 0 };
+                    poll(&mut pfd, 1, rem.as_millis().min(100) as c_int);
+                }
+                if !out.is_empty() {
+                    return Some(out);
+                }
+                continue;
+            }
+            let bytes = if format == 8 {
+                Some(std::slice::from_raw_parts(data, items as usize).to_vec())
+            } else {
+                None
+            };
+            (lib.free)(data.cast());
+            if bytes.is_some() {
+                return bytes;
+            }
+        }
+    }
     None
 }
 
-/// Copies text; the formatted copy is not offered on this host.
-pub fn set_clipboard(text: &str, _html: Option<&str>) {
-    set_clipboard_text(text);
-}
-
-/// Copies an image; not offered on this host.
-pub fn set_clipboard_image(_width: u32, _height: u32, _rgba: &[u8]) {}
-
-pub fn set_clipboard_text(s: &str) {
-    CLIPBOARD_FALLBACK.with(|c| *c.borrow_mut() = s.to_string());
-    for (cmd, args) in [
-        ("wl-copy", &[][..]),
-        ("xclip", &["-i", "-selection", "clipboard"][..]),
-    ] {
+fn write_clipboard_cli(mime: Option<&str>, data: &[u8]) {
+    let wl: Vec<&str> = match mime {
+        Some(m) => vec!["--type", m],
+        None => Vec::new(),
+    };
+    let xc: Vec<&str> = match mime {
+        Some(m) => vec!["-i", "-selection", "clipboard", "-t", m],
+        None => vec!["-i", "-selection", "clipboard"],
+    };
+    for (cmd, args) in [("wl-copy", &wl), ("xclip", &xc)] {
         if let Ok(mut child) = Command::new(cmd)
             .args(args)
             .stdin(Stdio::piped())
@@ -2073,12 +2386,77 @@ pub fn set_clipboard_text(s: &str) {
         {
             if let Some(mut stdin) = child.stdin.take() {
                 use std::io::Write;
-                let _ = stdin.write_all(s.as_bytes());
+                let _ = stdin.write_all(data);
             }
             let _ = child.wait();
             return;
         }
     }
+}
+
+pub fn clipboard_text() -> Option<String> {
+    if owns_x11_clipboard() {
+        return CLIPBOARD_DATA.with(|c| c.borrow().text.clone());
+    }
+    let atoms = ATOMS.get();
+    if let Some(bytes) = x11_read_selection(&[atoms.utf8_string, atoms.text_plain_utf8, atoms.text_plain, atoms.string]) {
+        if let Ok(text) = String::from_utf8(bytes) {
+            return Some(text);
+        }
+    }
+    if let Some(bytes) = clipboard_bytes(None) {
+        if let Ok(text) = String::from_utf8(bytes) {
+            return Some(text);
+        }
+    }
+    CLIPBOARD_DATA.with(|c| c.borrow().text.clone().filter(|s| !s.is_empty()))
+}
+
+pub fn clipboard_html() -> Option<String> {
+    if owns_x11_clipboard() {
+        return CLIPBOARD_DATA.with(|c| c.borrow().html.clone());
+    }
+    let atoms = ATOMS.get();
+    if let Some(bytes) = x11_read_selection(&[atoms.text_html]) {
+        if let Some(html) = decode_html_bytes(&bytes) {
+            return Some(html);
+        }
+    }
+    if let Some(bytes) = clipboard_bytes(Some("text/html")) {
+        if let Some(html) = decode_html_bytes(&bytes) {
+            return Some(html);
+        }
+    }
+    CLIPBOARD_DATA.with(|c| c.borrow().html.clone())
+}
+
+pub fn set_clipboard(text: &str, html: Option<&str>) {
+    CLIPBOARD_DATA.with(|c| {
+        let mut data = c.borrow_mut();
+        data.text = Some(text.to_string());
+        data.html = html.map(str::to_string);
+        data.png = None;
+    });
+    if !x11_claim_clipboard() {
+        write_clipboard_cli(None, text.as_bytes());
+    }
+}
+
+pub fn set_clipboard_image(width: u32, height: u32, rgba: &[u8]) {
+    let png = super::encode_png(width, height, rgba);
+    CLIPBOARD_DATA.with(|c| {
+        let mut data = c.borrow_mut();
+        data.text = None;
+        data.html = None;
+        data.png = Some(png.clone());
+    });
+    if !x11_claim_clipboard() {
+        write_clipboard_cli(Some("image/png"), &png);
+    }
+}
+
+pub fn set_clipboard_text(s: &str) {
+    set_clipboard(s, None);
 }
 
 pub fn shift_down() -> bool {
@@ -2193,7 +2571,154 @@ fn kdialog_args(d: &super::FileDialog, mode: super::DialogMode) -> Vec<String> {
     args
 }
 
+fn portal_request_path(unique_name: &str, token: &str) -> String {
+    let sender: String = unique_name.trim_start_matches(':').replace('.', "_");
+    format!("/org/freedesktop/portal/desktop/request/{sender}/{token}")
+}
+
+fn portal_file_dialog(d: &super::FileDialog, mode: super::DialogMode, parent_xwin: u64) -> Option<Vec<PathBuf>> {
+    use super::dbus::{self, Conn, Msg, MSG_SIGNAL, TYPE_ARRAY, TYPE_DICT_ENTRY, TYPE_STRUCT};
+    use super::DialogMode as Mode;
+
+    let conn = Conn::session()?;
+    let unique = conn.unique_name()?;
+    let seq = PORTAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let token = format!("vitreo_{}_{}", std::process::id(), seq);
+    let expected_path = portal_request_path(&unique, &token);
+    let match_rule = |path: &str| {
+        format!("type='signal',interface='org.freedesktop.portal.Request',member='Response',path='{path}'")
+    };
+    if !conn.add_match(&match_rule(&expected_path)) {
+        return None;
+    }
+
+    let method = if mode == Mode::Save { "SaveFile" } else { "OpenFile" };
+    let mut call = Msg::method_call(
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.FileChooser",
+        method,
+    )?;
+    let parent = if parent_xwin != 0 { format!("x11:{parent_xwin:x}") } else { String::new() };
+    let title = d.title.as_deref().unwrap_or(match mode {
+        Mode::Folder => "Select folder",
+        Mode::Save => "Save file",
+        Mode::Open | Mode::OpenMany => "Open file",
+    });
+    {
+        let mut w = call.write();
+        w.str(&parent);
+        w.str(title);
+        w.container(TYPE_ARRAY, Some("{sv}"), |opts| {
+            opts.dict_variant("handle_token", "s", |v| v.str(&token));
+            opts.dict_variant("modal", "b", |v| v.bool(true));
+            if mode == Mode::OpenMany {
+                opts.dict_variant("multiple", "b", |v| v.bool(true));
+            }
+            if mode == Mode::Folder {
+                opts.dict_variant("directory", "b", |v| v.bool(true));
+            }
+            if let Some(dir) = &d.directory {
+                use std::os::unix::ffi::OsStrExt;
+                let mut bytes = dir.as_os_str().as_bytes().to_vec();
+                bytes.push(0);
+                opts.dict_variant("current_folder", "ay", |v| v.byte_array(&bytes));
+            }
+            if mode == Mode::Save {
+                if let Some(name) = &d.file_name {
+                    opts.dict_variant("current_name", "s", |v| v.str(name));
+                }
+            }
+            if mode != Mode::Folder && !d.filters.is_empty() {
+                opts.dict_variant("filters", "a(sa(us))", |v| {
+                    v.container(TYPE_ARRAY, Some("(sa(us))"), |filters| {
+                        for (name, exts) in &d.filters {
+                            filters.container(TYPE_STRUCT, None, |f| {
+                                f.str(name);
+                                f.container(TYPE_ARRAY, Some("(us)"), |pats| {
+                                    for ext in exts {
+                                        pats.container(TYPE_STRUCT, None, |p| {
+                                            p.u32(0);
+                                            p.str(&format!("*.{ext}"));
+                                        });
+                                    }
+                                });
+                            });
+                        }
+                        filters.container(TYPE_STRUCT, None, |f| {
+                            f.str("All files");
+                            f.container(TYPE_ARRAY, Some("(us)"), |pats| {
+                                pats.container(TYPE_STRUCT, None, |p| {
+                                    p.u32(0);
+                                    p.str("*");
+                                });
+                            });
+                        });
+                    });
+                });
+            }
+        });
+    }
+
+    let reply = conn.call(&call, 5000)?;
+    let request_path = reply.read().and_then(|mut r| r.string()).unwrap_or_else(|| expected_path.clone());
+    if request_path != expected_path {
+        let _ = conn.add_match(&match_rule(&request_path));
+    }
+
+    while conn.read_write(250) {
+        while let Some(msg) = conn.pop_message() {
+            if msg.kind() != MSG_SIGNAL
+                || msg.interface().as_deref() != Some("org.freedesktop.portal.Request")
+                || msg.member().as_deref() != Some("Response")
+                || msg.path().as_deref() != Some(request_path.as_str())
+            {
+                continue;
+            }
+            let Some(mut r) = msg.read() else { return Some(Vec::new()) };
+            let code = r.u32().unwrap_or(1);
+            if code != 0 || !r.next() || r.arg_type() != TYPE_ARRAY {
+                return Some(Vec::new());
+            }
+            let mut uris = Vec::new();
+            let mut dict = r.recurse();
+            while dict.arg_type() == TYPE_DICT_ENTRY {
+                let mut entry = dict.recurse();
+                if entry.string().as_deref() == Some("uris") && entry.next() && entry.arg_type() == dbus::TYPE_VARIANT {
+                    let mut var = entry.recurse();
+                    if var.arg_type() == TYPE_ARRAY {
+                        let mut arr = var.recurse();
+                        while let Some(uri) = arr.string() {
+                            uris.push(uri);
+                            if !arr.next() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !dict.next() {
+                    break;
+                }
+            }
+            let ext = (mode == Mode::Save).then(|| d.default_extension()).flatten();
+            let paths = super::parse_uri_list(&uris.join("\n"))
+                .into_iter()
+                .map(|path| match ext {
+                    Some(ext) if path.extension().is_none() => path.with_extension(ext),
+                    _ => path,
+                })
+                .collect();
+            return Some(paths);
+        }
+    }
+    Some(Vec::new())
+}
+
 pub(crate) fn file_dialog(d: &super::FileDialog, mode: super::DialogMode) -> Vec<PathBuf> {
+    let parent_xwin = LAST_ACTIVE_XWIN.load(Ordering::Relaxed);
+    if let Some(paths) = portal_file_dialog(d, mode, parent_xwin) {
+        return paths;
+    }
     let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|v| v.to_ascii_uppercase().contains("KDE"));
     let tools: [(&str, fn(&super::FileDialog, super::DialogMode) -> Vec<String>); 2] = if kde {
         [("kdialog", kdialog_args), ("zenity", zenity_args)]
@@ -2201,7 +2726,16 @@ pub(crate) fn file_dialog(d: &super::FileDialog, mode: super::DialogMode) -> Vec
         [("zenity", zenity_args), ("kdialog", kdialog_args)]
     };
     for (tool, args) in tools {
-        let Ok(out) = Command::new(tool).args(args(d, mode)).stderr(Stdio::null()).output() else {
+        let mut cmd_args = args(d, mode);
+        if parent_xwin != 0 {
+            if tool == "kdialog" {
+                cmd_args.insert(0, parent_xwin.to_string());
+                cmd_args.insert(0, "--attach".to_string());
+            } else {
+                cmd_args.push("--modal".to_string());
+            }
+        }
+        let Ok(out) = Command::new(tool).args(&cmd_args).stderr(Stdio::null()).output() else {
             continue;
         };
         if !out.status.success() {
@@ -2243,16 +2777,25 @@ fn clipboard_bytes(mime: Option<&str>) -> Option<Vec<u8>> {
     None
 }
 
-/// An image on the clipboard (`image/png`) via `wl-paste` or `xclip`.
+/// An image on the clipboard (`image/png`) via X11 selection, `wl-paste`, or `xclip`.
 pub fn clipboard_image() -> Option<super::ClipboardImage> {
-    let png = clipboard_bytes(Some("image/png"))?;
+    let png = if owns_x11_clipboard() {
+        CLIPBOARD_DATA.with(|c| c.borrow().png.clone())?
+    } else {
+        let atoms = ATOMS.get();
+        x11_read_selection(&[atoms.image_png])
+            .or_else(|| clipboard_bytes(Some("image/png")))
+            .or_else(|| CLIPBOARD_DATA.with(|c| c.borrow().png.clone()))?
+    };
     let (width, height) = super::png_size(&png)?;
     Some(super::ClipboardImage { width, height, png })
 }
 
 /// Files copied in a file manager (`text/uri-list`).
 pub fn clipboard_files() -> Vec<PathBuf> {
-    clipboard_bytes(Some("text/uri-list"))
+    let atoms = ATOMS.get();
+    x11_read_selection(&[atoms.uri_list])
+        .or_else(|| clipboard_bytes(Some("text/uri-list")))
         .map(|bytes| super::parse_uri_list(&String::from_utf8_lossy(&bytes)))
         .unwrap_or_default()
 }
@@ -2344,14 +2887,106 @@ pub fn stop(id: usize) {
     drop(gone);
 }
 
-pub fn beep(_freq: u32, _dur: u32) {}
+fn tone_wav(freq: u32, dur_ms: u32) -> Vec<u8> {
+    const RATE: u32 = 44_100;
+    let freq = freq.clamp(20, 20_000) as f64;
+    let dur_ms = dur_ms.clamp(1, 10_000);
+    let samples = (u64::from(RATE) * u64::from(dur_ms) / 1000).max(1) as usize;
+    let data_bytes = (samples * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    let fade = (RATE as usize / 200).min(samples / 2).max(1);
+    let step = std::f64::consts::TAU * freq / f64::from(RATE);
+    for i in 0..samples {
+        let env = if i < fade {
+            i as f64 / fade as f64
+        } else if i + fade > samples {
+            (samples - i) as f64 / fade as f64
+        } else {
+            1.0
+        };
+        let sample = ((i as f64 * step).sin() * env * 12_000.0).round() as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    wav
+}
 
-pub fn local_parts(ms: i64) -> (i32, i32, i32, i32, i32, i32) {
+pub fn beep(freq: u32, dur: u32) {
+    if dur == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        let wav = tone_wav(freq, dur);
+        for (cmd, args) in [
+            ("pw-play", &["-"][..]),
+            ("paplay", &[][..]),
+            ("aplay", &["-q", "-"][..]),
+        ] {
+            if let Ok(mut child) = Command::new(cmd)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    use std::io::Write;
+                    let _ = stdin.write_all(&wav);
+                }
+                if child.wait().is_ok_and(|s| s.success()) {
+                    return;
+                }
+            }
+        }
+        if let Ok(lib) = x11() {
+            unsafe {
+                let dpy = (lib.open_display)(std::ptr::null());
+                if !dpy.is_null() {
+                    (lib.bell)(dpy, 0);
+                    (lib.flush)(dpy);
+                    (lib.close_display)(dpy);
+                }
+            }
+        }
+    });
+}
+
+fn local_tm(ms: i64) -> Tm {
     let secs = ms.div_euclid(1000);
     let mut tm: Tm = unsafe { zeroed() };
     unsafe {
         localtime_r(&secs, &mut tm);
     }
+    tm
+}
+
+fn format_time_locale(tm: &Tm, fmt: &str) -> Option<String> {
+    let c_fmt = CString::new(fmt).ok()?;
+    let mut buf = [0u8; 128];
+    unsafe {
+        let loc = newlocale(LC_TIME_MASK, b"\0".as_ptr().cast(), std::ptr::null_mut());
+        if loc.is_null() {
+            return None;
+        }
+        let n = strftime_l(buf.as_mut_ptr().cast(), buf.len(), c_fmt.as_ptr(), tm, loc);
+        freelocale(loc);
+        (n > 0).then(|| String::from_utf8_lossy(&buf[..n]).into_owned())
+    }
+}
+
+pub fn local_parts(ms: i64) -> (i32, i32, i32, i32, i32, i32) {
+    let tm = local_tm(ms);
     (
         tm.tm_year + 1900,
         tm.tm_mon + 1,
@@ -2364,27 +2999,47 @@ pub fn local_parts(ms: i64) -> (i32, i32, i32, i32, i32, i32) {
 
 pub fn locale_lang() -> String {
     let val = std::env::var("LC_ALL")
+        .or_else(|_| std::env::var("LC_TIME"))
         .or_else(|_| std::env::var("LANG"))
         .unwrap_or_default();
     val.split(['.', '_', '-']).next().unwrap_or("").to_string()
 }
 
 pub fn month_day(ms: i64) -> String {
-    let (_, m, d, _, _, _) = local_parts(ms);
+    let tm = local_tm(ms);
+    let mut sample: Tm = unsafe { zeroed() };
+    sample.tm_year = 126;
+    sample.tm_mon = 11;
+    sample.tm_mday = 25;
+    let day_first = format_time_locale(&sample, "%x").is_some_and(|s| {
+        matches!((s.find("25"), s.find("12")), (Some(d), Some(m)) if d < m)
+    });
+    let fmt = if day_first { "%A, %-d %B" } else { "%A, %B %-d" };
+    if let Some(formatted) = format_time_locale(&tm, fmt) {
+        return formatted;
+    }
     let months = [
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December",
     ];
-    let name = months.get((m - 1).max(0) as usize).copied().unwrap_or("");
-    format!("{name} {d}")
+    let name = months.get(tm.tm_mon.max(0) as usize).copied().unwrap_or("");
+    format!("{name} {}", tm.tm_mday)
 }
 
 pub fn short_date(ms: i64) -> String {
-    let (y, m, d, _, _, _) = local_parts(ms);
-    format!("{y}-{m:02}-{d:02}")
+    let tm = local_tm(ms);
+    if let Some(formatted) = format_time_locale(&tm, "%x") {
+        return formatted;
+    }
+    format!("{}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
 }
 
 pub fn hour12() -> bool {
+    let mut sample: Tm = unsafe { zeroed() };
+    sample.tm_hour = 13;
+    if let Some(formatted) = format_time_locale(&sample, "%X") {
+        return !formatted.contains("13");
+    }
     locale_lang().eq_ignore_ascii_case("en")
 }
 
@@ -2558,8 +3213,9 @@ fn paint_titlebar(dark: bool) {
 #[cfg(test)]
 mod tests {
     use super::{
-        aspect_ratio, decode_latin1_or_keysym, key_char, keysym_to_vk, resize_edge, state_is_maximized,
-        Atoms, KeyHold, KeySym,
+        aspect_ratio, badge_count, decode_html_bytes, decode_latin1_or_keysym, key_char, keysym_to_vk,
+        month_day, net_wm_icon_data, portal_request_path, resize_edge, set_clipboard_image, short_date,
+        state_is_maximized, tone_wav, Atoms, KeyHold, KeySym,
     };
 
     #[test]
@@ -2656,6 +3312,64 @@ mod tests {
         assert_eq!(decode_latin1_or_keysym(&[], 0x0100_20AC), "€");
         assert_eq!(decode_latin1_or_keysym(&[], 0xFF0D), "");
     }
+
+    #[test]
+    fn html_clipboard_decodes_utf8_and_utf16_with_bom() {
+        assert_eq!(decode_html_bytes(b"<b>hi</b>\0"), Some("<b>hi</b>".to_string()));
+        let mut utf16_le = vec![0xFF, 0xFE];
+        for u in "<i>ok</i>".encode_utf16() {
+            utf16_le.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(decode_html_bytes(&utf16_le), Some("<i>ok</i>".to_string()));
+        assert_eq!(decode_html_bytes(&[]), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "buffer size mismatch")]
+    fn clipboard_image_panics_on_mismatched_dimensions() {
+        set_clipboard_image(2, 2, &[0; 4]);
+    }
+
+    #[test]
+    fn tone_wav_writes_valid_pcm_header_and_length() {
+        let wav = tone_wav(440, 100);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..16], b"WAVEfmt ");
+        assert_eq!(&wav[36..40], b"data");
+        let data_len = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
+        assert_eq!(wav.len(), 44 + data_len);
+        assert_eq!(data_len, 4410 * 2);
+    }
+
+    #[test]
+    fn net_wm_icon_unpremultiplies_and_prefixes_dimensions() {
+        let icon = net_wm_icon_data(&[0x8040_2000, 0x0000_0000], 1);
+        assert_eq!(icon[0], 1);
+        assert_eq!(icon[1], 1);
+        assert_eq!(icon[2] >> 24, 0x80);
+        assert_eq!((icon[2] >> 16) & 0xFF, (0x40 * 255 / 0x80) as _);
+        assert_eq!(icon[3], 0);
+        assert_eq!(badge_count("12"), Some(12));
+        assert_eq!(badge_count("99+"), Some(99));
+        assert_eq!(badge_count("!"), None);
+    }
+
+    #[test]
+    fn portal_request_path_sanitizes_bus_unique_name() {
+        assert_eq!(
+            portal_request_path(":1.42", "vitreo_1_1"),
+            "/org/freedesktop/portal/desktop/request/1_42/vitreo_1_1"
+        );
+    }
+
+    #[test]
+    fn locale_date_formatting_produces_non_empty_strings() {
+        let christmas_2026 = 1_798_200_000_000;
+        let md = month_day(christmas_2026);
+        let sd = short_date(christmas_2026);
+        assert!(!md.is_empty() && md.contains("25"), "month_day={md}");
+        assert!(!sd.is_empty(), "short_date={sd}");
+    }
 }
 
 /// Scales window rendering by `scale` while keeping layout coordinates unchanged.
@@ -2685,8 +3399,101 @@ fn layout_point(x: i32, y: i32) -> (i32, i32) {
 
 pub(crate) fn tell_focus() {}
 
-/// Neither the badge of the app's entry nor screen readers are reached on Linux yet.
-pub fn set_badge(_badge: Option<super::Badge<'_>>) {}
+fn net_wm_icon_data(px: &[u32], side: i32) -> Vec<c_ulong> {
+    let mut out = Vec::with_capacity(2 + px.len());
+    out.push(side as c_ulong);
+    out.push(side as c_ulong);
+    for &p in px {
+        let a = p >> 24;
+        let up = |c: u32| if a == 0 { 0 } else { ((c & 0xFF) * 255 / a).min(255) };
+        let argb = (a << 24) | (up(p >> 16) << 16) | (up(p >> 8) << 8) | up(p);
+        out.push(argb as c_ulong);
+    }
+    out
+}
+
+fn badge_count(text: &str) -> Option<i64> {
+    let trimmed = text.trim().trim_end_matches('+');
+    trimmed.parse::<i64>().ok().filter(|&n| n >= 0)
+}
+
+fn emit_launcher_badge(count: Option<i64>, visible: bool, urgent: bool) {
+    let app_id = std::env::var("VITREO_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "vitreo".to_string())
+    });
+    let app_uri = if app_id.starts_with("application://") {
+        app_id
+    } else if app_id.ends_with(".desktop") {
+        format!("application://{app_id}")
+    } else {
+        format!("application://{app_id}.desktop")
+    };
+    std::thread::spawn(move || {
+        use super::dbus::{Conn, Msg, TYPE_ARRAY};
+        let Some(conn) = Conn::session() else { return };
+        let Some(mut sig) = Msg::signal("/com/canonical/unity/launcherentry/1", "com.canonical.Unity.LauncherEntry", "Update") else {
+            return;
+        };
+        {
+            let mut w = sig.write();
+            w.str(&app_uri);
+            w.container(TYPE_ARRAY, Some("{sv}"), |props| {
+                if let Some(n) = count {
+                    props.dict_variant("count", "x", |v| v.i64(n));
+                }
+                props.dict_variant("count-visible", "b", |v| v.bool(visible));
+                props.dict_variant("urgent", "b", |v| v.bool(urgent));
+            });
+        }
+        conn.send(&sig);
+        conn.flush();
+    });
+}
+
+pub fn set_badge(badge: Option<super::Badge<'_>>) {
+    let states: Vec<Rc<State>> = WINDOWS.with(|w| w.borrow().values().cloned().collect());
+    if let Ok(lib) = x11() {
+        let atoms = ATOMS.get();
+        if atoms.wm_icon != 0 {
+            let icon = badge.as_ref().map(|b| net_wm_icon_data(&super::badge_pixels(b), super::BADGE_SIDE));
+            for state in &states {
+                enter(state, || {
+                    let Some(native) = current_native() else { return };
+                    unsafe {
+                        match &icon {
+                            Some(data) => {
+                                (lib.change_property)(
+                                    native.display,
+                                    native.window,
+                                    atoms.wm_icon,
+                                    XA_CARDINAL,
+                                    32,
+                                    0,
+                                    data.as_ptr().cast(),
+                                    data.len() as c_int,
+                                );
+                            }
+                            None => {
+                                (lib.delete_property)(native.display, native.window, atoms.wm_icon);
+                            }
+                        }
+                        (lib.flush)(native.display);
+                    }
+                });
+            }
+        }
+    }
+    match badge {
+        Some(badge) => {
+            let count = badge_count(badge.text);
+            emit_launcher_badge(count, count.is_some(), count.is_none());
+        }
+        None => emit_launcher_badge(None, false, false),
+    }
+}
 
 pub fn announce(_text: &str, _polite: bool) {}
 

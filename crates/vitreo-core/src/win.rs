@@ -24,6 +24,8 @@ mod windows_host;
 use windows_host as platform;
 
 #[cfg(target_os = "linux")]
+mod dbus;
+#[cfg(target_os = "linux")]
 mod linux_host;
 #[cfg(target_os = "linux")]
 use linux_host as platform;
@@ -175,7 +177,7 @@ pub struct Badge<'a> {
 pub(crate) const BADGE_SIDE: i32 = 64;
 
 /// A disc with the text in its middle, premultiplied.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) fn badge_pixels(badge: &Badge<'_>) -> Vec<u32> {
     let mut canvas = crate::VectorCanvas::new(BADGE_SIDE, BADGE_SIDE);
     let mut disc = crate::VectorPath::new();
