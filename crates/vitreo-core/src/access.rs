@@ -108,7 +108,7 @@ impl Element {
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(crate) struct Node {
     pub el: Element,
     pub id: usize,
@@ -273,7 +273,7 @@ fn label_of(el: &Element) -> Option<String> {
     Some(said(&label)).filter(|text| !text.is_empty())
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 impl Node {
     fn given_name(&self) -> String {
         if let Some(label) = label_of(&self.el) {

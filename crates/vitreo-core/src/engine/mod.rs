@@ -319,7 +319,7 @@ pub(crate) fn note_lazy(list: &Rc<element::LazyList>) {
     LAZY.with(|lists| lists.add(list));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn epoch() -> u64 {
     EPOCH.get()
 }

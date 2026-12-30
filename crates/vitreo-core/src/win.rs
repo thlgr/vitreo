@@ -56,7 +56,7 @@ pub(crate) use platform::{
     close, close_window, double_click_time, file_dialog, fit_window, follow_titlebar, request_frame,
     run_windows, set_timer, tell_focus, to_layout, wheel_pixels, WindowState,
 };
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) use platform::AccessState;
 use platform::{apply_cursor, frame_clock, wake_window};
 

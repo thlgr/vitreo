@@ -5,12 +5,15 @@ use std::sync::OnceLock;
 
 pub(crate) const BUS_SESSION: c_int = 0;
 
+pub(crate) const MSG_METHOD_CALL: c_int = 1;
 pub(crate) const MSG_SIGNAL: c_int = 4;
 
 pub(crate) const TYPE_BYTE: c_int = b'y' as c_int;
 pub(crate) const TYPE_BOOLEAN: c_int = b'b' as c_int;
+pub(crate) const TYPE_INT32: c_int = b'i' as c_int;
 pub(crate) const TYPE_UINT32: c_int = b'u' as c_int;
 pub(crate) const TYPE_INT64: c_int = b'x' as c_int;
+pub(crate) const TYPE_DOUBLE: c_int = b'd' as c_int;
 pub(crate) const TYPE_STRING: c_int = b's' as c_int;
 pub(crate) const TYPE_OBJECT_PATH: c_int = b'o' as c_int;
 pub(crate) const TYPE_ARRAY: c_int = b'a' as c_int;
@@ -29,6 +32,8 @@ pub(crate) struct Dbus {
     error_free: unsafe extern "C" fn(*mut RawError),
     error_is_set: unsafe extern "C" fn(*const RawError) -> u32,
     bus_get_private: unsafe extern "C" fn(c_int, *mut RawError) -> *mut c_void,
+    connection_open_private: unsafe extern "C" fn(*const c_char, *mut RawError) -> *mut c_void,
+    bus_register: unsafe extern "C" fn(*mut c_void, *mut RawError) -> u32,
     bus_get_unique_name: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     bus_add_match: unsafe extern "C" fn(*mut c_void, *const c_char, *mut RawError),
     set_exit_on_disconnect: unsafe extern "C" fn(*mut c_void, u32),
@@ -39,7 +44,10 @@ pub(crate) struct Dbus {
     send_with_reply_and_block: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, *mut RawError) -> *mut c_void,
     read_write: unsafe extern "C" fn(*mut c_void, c_int) -> u32,
     pop_message: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    get_unix_fd: unsafe extern "C" fn(*mut c_void, *mut c_int) -> u32,
     new_method_call: unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char) -> *mut c_void,
+    new_method_return: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    new_error: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> *mut c_void,
     new_signal: unsafe extern "C" fn(*const c_char, *const c_char, *const c_char) -> *mut c_void,
     message_unref: unsafe extern "C" fn(*mut c_void),
     message_get_type: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -75,6 +83,8 @@ pub(crate) fn lib() -> Option<&'static Dbus> {
                 error_free: sym!("dbus_error_free"),
                 error_is_set: sym!("dbus_error_is_set"),
                 bus_get_private: sym!("dbus_bus_get_private"),
+                connection_open_private: sym!("dbus_connection_open_private"),
+                bus_register: sym!("dbus_bus_register"),
                 bus_get_unique_name: sym!("dbus_bus_get_unique_name"),
                 bus_add_match: sym!("dbus_bus_add_match"),
                 set_exit_on_disconnect: sym!("dbus_connection_set_exit_on_disconnect"),
@@ -85,7 +95,10 @@ pub(crate) fn lib() -> Option<&'static Dbus> {
                 send_with_reply_and_block: sym!("dbus_connection_send_with_reply_and_block"),
                 read_write: sym!("dbus_connection_read_write"),
                 pop_message: sym!("dbus_connection_pop_message"),
+                get_unix_fd: sym!("dbus_connection_get_unix_fd"),
                 new_method_call: sym!("dbus_message_new_method_call"),
+                new_method_return: sym!("dbus_message_new_method_return"),
+                new_error: sym!("dbus_message_new_error"),
                 new_signal: sym!("dbus_message_new_signal"),
                 message_unref: sym!("dbus_message_unref"),
                 message_get_type: sym!("dbus_message_get_type"),
@@ -151,6 +164,35 @@ impl Conn {
         }
         unsafe { (lib.set_exit_on_disconnect)(raw, 0) };
         Some(Self { lib, raw })
+    }
+
+    pub(crate) fn open_bus(address: &str) -> Option<Self> {
+        let lib = lib()?;
+        let addr = CString::new(address).ok()?;
+        let mut err = Error::new(lib);
+        let raw = unsafe { (lib.connection_open_private)(addr.as_ptr(), &mut err.raw) };
+        if raw.is_null() || err.is_set() {
+            if !raw.is_null() {
+                unsafe {
+                    (lib.connection_close)(raw);
+                    (lib.connection_unref)(raw);
+                }
+            }
+            return None;
+        }
+        unsafe { (lib.set_exit_on_disconnect)(raw, 0) };
+        let conn = Self { lib, raw };
+        let mut reg_err = Error::new(lib);
+        if unsafe { (lib.bus_register)(conn.raw, &mut reg_err.raw) } == 0 || reg_err.is_set() {
+            return None;
+        }
+        Some(conn)
+    }
+
+    pub(crate) fn unix_fd(&self) -> Option<c_int> {
+        let mut fd: c_int = -1;
+        let ok = unsafe { (self.lib.get_unix_fd)(self.raw, &mut fd) };
+        (ok != 0 && fd >= 0).then_some(fd)
     }
 
     pub(crate) fn unique_name(&self) -> Option<String> {
@@ -224,6 +266,17 @@ impl Msg {
         (!raw.is_null()).then_some(Self { lib, raw })
     }
 
+    pub(crate) fn method_return(&self) -> Option<Self> {
+        let raw = unsafe { (self.lib.new_method_return)(self.raw) };
+        (!raw.is_null()).then_some(Self { lib: self.lib, raw })
+    }
+
+    pub(crate) fn error(&self, name: &str, text: &str) -> Option<Self> {
+        let (n, t) = (CString::new(name).ok()?, CString::new(text).ok()?);
+        let raw = unsafe { (self.lib.new_error)(self.raw, n.as_ptr(), t.as_ptr()) };
+        (!raw.is_null()).then_some(Self { lib: self.lib, raw })
+    }
+
     pub(crate) fn kind(&self) -> c_int {
         unsafe { (self.lib.message_get_type)(self.raw) }
     }
@@ -276,9 +329,19 @@ impl Writer {
         unsafe { (self.lib.iter_append_basic)(&mut self.iter, TYPE_STRING, (&ptr as *const *const c_char).cast()) };
     }
 
+    pub(crate) fn object_path(&mut self, value: &str) {
+        let Ok(cstr) = CString::new(value) else { return };
+        let ptr = cstr.as_ptr();
+        unsafe { (self.lib.iter_append_basic)(&mut self.iter, TYPE_OBJECT_PATH, (&ptr as *const *const c_char).cast()) };
+    }
+
     pub(crate) fn bool(&mut self, value: bool) {
         let val: u32 = u32::from(value);
         unsafe { (self.lib.iter_append_basic)(&mut self.iter, TYPE_BOOLEAN, (&val as *const u32).cast()) };
+    }
+
+    pub(crate) fn i32(&mut self, value: i32) {
+        unsafe { (self.lib.iter_append_basic)(&mut self.iter, TYPE_INT32, (&value as *const i32).cast()) };
     }
 
     pub(crate) fn u32(&mut self, value: u32) {
@@ -287,6 +350,24 @@ impl Writer {
 
     pub(crate) fn i64(&mut self, value: i64) {
         unsafe { (self.lib.iter_append_basic)(&mut self.iter, TYPE_INT64, (&value as *const i64).cast()) };
+    }
+
+    pub(crate) fn f64(&mut self, value: f64) {
+        unsafe { (self.lib.iter_append_basic)(&mut self.iter, TYPE_DOUBLE, (&value as *const f64).cast()) };
+    }
+
+    pub(crate) fn u32_array(&mut self, values: &[u32]) {
+        self.container(TYPE_ARRAY, Some("u"), |arr| {
+            let ptr = values.as_ptr();
+            unsafe {
+                (arr.lib.iter_append_fixed_array)(
+                    &mut arr.iter,
+                    TYPE_UINT32,
+                    (&ptr as *const *const u32).cast(),
+                    values.len() as c_int,
+                );
+            }
+        });
     }
 
     pub(crate) fn container(&mut self, kind: c_int, sig: Option<&str>, f: impl FnOnce(&mut Writer)) {
@@ -341,12 +422,39 @@ impl Reader {
         Reader { lib: self.lib, iter: sub }
     }
 
+    pub(crate) fn bool(&mut self) -> Option<bool> {
+        if self.arg_type() != TYPE_BOOLEAN {
+            return None;
+        }
+        let mut val = 0u32;
+        unsafe { (self.lib.iter_get_basic)(&mut self.iter, (&mut val as *mut u32).cast()) };
+        Some(val != 0)
+    }
+
+    pub(crate) fn i32(&mut self) -> Option<i32> {
+        if self.arg_type() != TYPE_INT32 {
+            return None;
+        }
+        let mut val = 0i32;
+        unsafe { (self.lib.iter_get_basic)(&mut self.iter, (&mut val as *mut i32).cast()) };
+        Some(val)
+    }
+
     pub(crate) fn u32(&mut self) -> Option<u32> {
         if self.arg_type() != TYPE_UINT32 {
             return None;
         }
         let mut val = 0u32;
         unsafe { (self.lib.iter_get_basic)(&mut self.iter, (&mut val as *mut u32).cast()) };
+        Some(val)
+    }
+
+    pub(crate) fn f64(&mut self) -> Option<f64> {
+        if self.arg_type() != TYPE_DOUBLE {
+            return None;
+        }
+        let mut val = 0.0f64;
+        unsafe { (self.lib.iter_get_basic)(&mut self.iter, (&mut val as *mut f64).cast()) };
         Some(val)
     }
 

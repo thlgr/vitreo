@@ -169,7 +169,7 @@ mod scoped {
         pub dnd: crate::dnd::WindowState,
         pub popup: crate::popup::WindowState,
         pub watch: crate::watch::WindowState,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         pub access: crate::win::AccessState,
     }
 

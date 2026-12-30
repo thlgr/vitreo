@@ -9,11 +9,17 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::dbus;
 use super::util::portal_scheme;
 use super::{external, ColorScheme, Plugins};
 use crate::element::Rect;
 use crate::window::{enter, Scoped, State};
 use crate::Window;
+
+#[path = "atspi.rs"]
+mod atspi;
+pub use atspi::announce;
+pub(crate) use atspi::{tell_focus, WindowState as AccessState};
 
 pub type HCURSOR = isize;
 type Display = c_void;
@@ -972,6 +978,7 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         WINDOWS.with(|windows| windows.borrow_mut().remove(&(self.native.window as isize)));
+        atspi::window_closed(self.native.window);
         enter(&self.state, || {
             crate::widget::detach();
             TREE.take();
@@ -1338,6 +1345,7 @@ fn create_window(
                 (lib.map_window)(display, xwin);
                 (lib.flush)(display);
             }
+            atspi::window_opened(xwin);
         }
         Ok(live)
     })
@@ -1510,6 +1518,7 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                         }
                     }
                     super::note_focused(true);
+                    atspi::window_focused(xwin, true);
                 }
                 CONFIGURE_NOTIFY => {
                     let (w, h) = (ev.configure.width, ev.configure.height);
@@ -1718,6 +1727,7 @@ fn handle_event(lib: &X11, live: &mut [Live], wm_delete: Atom, detectable_repeat
                     }
                     KEY_REPEAT.set(false);
                     super::note_focused(false);
+                    atspi::window_focused(xwin, false);
                     sync_modifiers(0);
                     crate::win::note_modifiers();
                     crate::engine::capture_lost();
@@ -1929,6 +1939,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
     }
     impl Drop for Guard {
         fn drop(&mut self) {
+            atspi::shutdown();
             RUNNING.set(false);
             QUIT_REQUESTED.set(false);
             QUEUE.with(|q| q.borrow_mut().clear());
@@ -2008,6 +2019,7 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
             continue;
         }
 
+        atspi::dispatch();
         unsafe { (lib.flush)(display) };
         let mut had_events = false;
         while unsafe { (lib.pending)(display) } > 0 {
@@ -2041,11 +2053,16 @@ pub(crate) fn run_windows(window: Window, plugins: Plugins, build: Build) -> io:
         let mut pfds = [
             PollFd { fd: xfd, events: POLLIN, revents: 0 },
             PollFd { fd: fds[0], events: POLLIN, revents: 0 },
+            PollFd { fd: atspi::poll_fd().unwrap_or(-1), events: POLLIN, revents: 0 },
         ];
-        unsafe { poll(pfds.as_mut_ptr(), 2, timeout_ms) };
+        let nfds = if pfds[2].fd >= 0 { 3 } else { 2 };
+        unsafe { poll(pfds.as_mut_ptr(), nfds, timeout_ms) };
         if pfds[1].revents & POLLIN != 0 {
             let mut drain = [0u8; 64];
             while unsafe { read(fds[0], drain.as_mut_ptr().cast(), drain.len()) } > 0 {}
+        }
+        if nfds == 3 && pfds[2].revents & POLLIN != 0 {
+            atspi::dispatch();
         }
     }
 }
@@ -3397,7 +3414,43 @@ fn layout_point(x: i32, y: i32) -> (i32, i32) {
     ((x as f32 / scale).floor() as i32, (y as f32 / scale).floor() as i32)
 }
 
-pub(crate) fn tell_focus() {}
+fn all_window_ids() -> Vec<u64> {
+    let mut ids: Vec<u64> = WINDOWS.with(|w| w.borrow().keys().map(|&k| k as u64).collect());
+    ids.sort_unstable();
+    ids
+}
+
+fn in_window<R>(xwin: isize, f: impl FnOnce() -> R) -> Option<R> {
+    let state = WINDOWS.with(|windows| windows.try_borrow().ok()?.get(&xwin).cloned())?;
+    enter(&state, || crate::fault::caught(f))
+}
+
+fn window_title_of(xwin: u64) -> Option<String> {
+    in_window(xwin as isize, || {
+        WIN.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|w| w.debug_title.clone())
+                .filter(|t| !t.is_empty())
+        })
+        .or_else(|| OPTIONS.with(|o| o.borrow().as_ref().map(|w| w.title.clone())))
+        .unwrap_or_default()
+    })
+}
+
+fn window_screen_origin(xwin: u64) -> (i32, i32) {
+    in_window(xwin as isize, || {
+        let Some(native) = current_native() else { return (0, 0) };
+        let Ok(lib) = x11() else { return (0, 0) };
+        let (mut x, mut y, mut child) = (0, 0, 0);
+        unsafe {
+            let root = (lib.root_window)(native.display, native.screen);
+            (lib.translate_coordinates)(native.display, native.window, root, 0, 0, &mut x, &mut y, &mut child);
+        }
+        (x, y)
+    })
+    .unwrap_or((0, 0))
+}
 
 fn net_wm_icon_data(px: &[u32], side: i32) -> Vec<c_ulong> {
     let mut out = Vec::with_capacity(2 + px.len());
@@ -3494,8 +3547,6 @@ pub fn set_badge(badge: Option<super::Badge<'_>>) {
         None => emit_launcher_badge(None, false, false),
     }
 }
-
-pub fn announce(_text: &str, _polite: bool) {}
 
 pub(crate) fn close_window(handle: isize) {
     let state = WINDOWS.with(|windows| windows.borrow().get(&handle).cloned());
